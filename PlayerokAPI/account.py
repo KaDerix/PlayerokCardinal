@@ -98,7 +98,7 @@ class Account:
                 "__ddg5_": self.ddg5
             }
 
-        self.user_agent = user_agent or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36"
+        self.user_agent = user_agent or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
         """Юзер-агент браузера."""
 
         self.requests_timeout = requests_timeout
@@ -232,7 +232,7 @@ class Account:
         def make_req():
             err = ""
 
-            for _ in range(3):
+            for attempt in range(3):
                 try:
                     if method == "get":
                         r = self.__curl_session.get(
@@ -263,6 +263,8 @@ class Account:
                     err = str(e)
                     logger.debug(f"Ошибка при отправке запроса: {e}")
                     logger.debug(f"Отправляю запрос повторно...")
+                    if attempt < 2:
+                        time.sleep(0.5 * (attempt + 1))
 
             raise RequestSendingError(url, err)
 

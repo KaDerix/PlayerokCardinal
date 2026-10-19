@@ -441,9 +441,9 @@ class EventListener:
                 while True:
                     msg = self.ws.recv()
                     Thread(target=self.proccess_ws_message, args=(msg,), daemon=True).start()
-            except websocket._exceptions.WebSocketException:
+            except Exception as e:
+                logger.debug(f"WS: соединение прервано ({type(e).__name__}: {e}), переподключаюсь")
                 time.sleep(3)
-                pass
 
     def _should_check_review_deal(self, deal_id, delay=30, max_tries=30) -> bool:
         now = time.time()
@@ -645,17 +645,22 @@ class EventListener:
         
         self.q = Queue()
 
-        def run(gen):
-            for event in gen:
-                self.q.put(event)
+        def run(factory):
+            while True:
+                try:
+                    for event in factory():
+                        self.q.put(event)
+                except Exception:
+                    logger.error(f"Поток {factory.__name__} остановился, перезапускаю: {traceback.format_exc()}")
+                time.sleep(3)
 
         if get_new_message_events:
-            Thread(target=run, args=(self.listen_new_messages(),), daemon=True).start()
-            Thread(target=run, args=(self.listen_new_deals(),), daemon=True).start()
-            #Thread(target=run, args=(self.listen_deal_statuses(),), daemon=True).start()
+            Thread(target=run, args=(self.listen_new_messages,), daemon=True).start()
+            Thread(target=run, args=(self.listen_new_deals,), daemon=True).start()
+            #Thread(target=run, args=(self.listen_deal_statuses,), daemon=True).start()
         
         if get_new_review_events:
-            Thread(target=run, args=(self.listen_new_reviews(),), daemon=True).start()
+            Thread(target=run, args=(self.listen_new_reviews,), daemon=True).start()
 
         while True:
             yield self.q.get()
