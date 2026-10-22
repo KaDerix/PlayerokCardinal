@@ -189,7 +189,7 @@ def set_console_title(title: str) -> None:
         if os.name == 'nt':  # Windows
             import ctypes
             ctypes.windll.kernel32.SetConsoleTitleW(title)
-    except:
+    except Exception:
         logger.warning("Произошла ошибка при изменении названия консоли")
         logger.debug("TRACEBACK", exc_info=True)
 
@@ -727,7 +727,7 @@ def format_order_text(text: str, order: PlayerokAPI.types.ItemDeal) -> str:
             subcategory_fullname = order.item.category.name if hasattr(order.item.category, 'name') else ""
             game = order.item.category.game.name if hasattr(order.item.category, 'game') and order.item.category.game else ""
             subcategory = order.item.category.name if hasattr(order.item.category, 'name') else ""
-    except:
+    except Exception:
         logger.warning("Произошла ошибка при парсинге игры из заказа")  # locale
         logger.debug("TRACEBACK", exc_info=True)
     description = order.item.name if hasattr(order.item, 'name') else ""
@@ -773,7 +773,7 @@ def restart_program():
             os.close(handler.fd)
         for handler in process.connections():
             os.close(handler.fd)
-    except:
+    except Exception:
         pass
 
 
@@ -784,6 +784,6 @@ def shut_down():
     try:
         process = psutil.Process()
         process.terminate()
-    except:
+    except Exception:
         pass
 

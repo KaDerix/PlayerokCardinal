@@ -69,7 +69,7 @@ def download_file(tg: TGBot, msg: types.Message, file_name: str = "temp_file.txt
     try:
         file_info = tg.bot.get_file(msg.document.file_id)
         file = tg.bot.download_file(file_info.file_path)
-    except:
+    except Exception:
         tg.bot.send_message(msg.chat.id, "❌ Произошла ошибка при загрузке файла.")
         logger.debug("TRACEBACK", exc_info=True)
         return False
@@ -103,7 +103,7 @@ def init_uploader(cardinal: Cardinal):
 
         try:
             products_count = cardinal_tools.count_products(f"storage/products/{utils.escape(m.document.file_name)}")
-        except:
+        except Exception:
             bot.send_message(m.chat.id, "❌ Произошла ошибка при подсчете товаров.")
             logger.debug("TRACEBACK", exc_info=True)
             return
@@ -149,7 +149,7 @@ def init_uploader(cardinal: Cardinal):
                              "Произошла ошибка при расшифровке <code>UTF-8</code>. Убедитесь, что кодировка "
                              "файла = <code>UTF-8</code>, а формат конца строк = <code>LF</code>.")
             return
-        except:
+        except Exception:
             bot.send_message(m.chat.id, "❌ Произошла ошибка при проверке конфига автовыдачи.")
             logger.debug("TRACEBACK", exc_info=True)
             return
@@ -190,7 +190,7 @@ def init_uploader(cardinal: Cardinal):
                              "Произошла ошибка при расшифровке <code>UTF-8</code>. Убедитесь, что кодировка "
                              "файла = <code>UTF-8</code>, а формат конца строк = <code>LF</code>.")
             return
-        except:
+        except Exception:
             bot.send_message(m.chat.id, "❌ Произошла ошибка при проверке конфига автоответчика.")
             logger.debug("TRACEBACK", exc_info=True)
             return
@@ -231,7 +231,7 @@ def init_uploader(cardinal: Cardinal):
                              "Произошла ошибка при расшифровке <code>UTF-8</code>. Убедитесь, что кодировка "
                              "файла = <code>UTF-8</code>, а формат конца строк = <code>LF</code>.")
             return
-        except:
+        except Exception:
             bot.send_message(m.chat.id, "❌ Произошла ошибка при проверке конфига автовыдачи.")
             logger.debug("TRACEBACK", exc_info=True)
             return

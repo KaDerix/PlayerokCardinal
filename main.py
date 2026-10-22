@@ -97,7 +97,7 @@ except UnicodeDecodeError:
     logger.error("Завершаю программу...")
     time.sleep(5)
     sys.exit()
-except:
+except Exception:
     logger.critical("Произошла непредвиденная ошибка.")
     logger.warning("TRACEBACK", exc_info=True)
     logger.error("Завершаю программу...")
@@ -109,7 +109,7 @@ try:
 except KeyboardInterrupt:
     logger.info("Завершаю программу...")
     sys.exit()
-except:
+except Exception:
     logger.critical("При работе Cardinal произошла необработанная ошибка.")
     logger.warning("TRACEBACK", exc_info=True)
     logger.critical("Завершаю программу...")

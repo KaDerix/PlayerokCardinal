@@ -49,7 +49,7 @@ class Localizer:
             args.extend(["{}"] * (formats - len(args)))
         try:
             return text.format(*args)
-        except:
+        except Exception:
             logger.debug("TRACEBACK", exc_info=True)
             return text
 

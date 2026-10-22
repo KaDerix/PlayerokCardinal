@@ -1060,7 +1060,7 @@ def send_bot_started_notification_handler(c: Cardinal, *args):
             if hasattr(c.account.profile.stats, 'deals') and c.account.profile.stats.deals:
                 if hasattr(c.account.profile.stats.deals, 'incoming') and c.account.profile.stats.deals.incoming:
                     active_sales = getattr(c.account.profile.stats.deals.incoming, 'total', 0)
-    except:
+    except Exception:
         pass
     
     balance_rub = balance.value if balance.value else 0
@@ -1075,7 +1075,7 @@ def send_bot_started_notification_handler(c: Cardinal, *args):
     for i in c.telegram.init_messages:
         try:
             c.telegram.bot.edit_message_text(text, i[0], i[1])
-        except:
+        except Exception:
             continue
 
 

@@ -150,7 +150,7 @@ def load_auto_response_config(config_path: str):
         config = create_config_obj(config_path)
     except FileNotFoundError:
         return result
-    except:
+    except Exception:
         raise
 
     for section_name in config.sections():
@@ -221,7 +221,7 @@ def load_auto_delivery_config(config_path: str):
         config = create_config_obj(config_path)
     except FileNotFoundError:
         return result
-    except:
+    except Exception:
         raise
 
     for section_name in config.sections():

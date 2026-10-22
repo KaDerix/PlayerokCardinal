@@ -340,11 +340,11 @@ def get_releases(from_tag: str) -> list[Release] | None:
                 release = Release(from_tag, f"Release {from_tag}", sources)
                 logger.info(_("upd_releases_found", 1))
                 return [release]
-        except:
+        except Exception:
             pass
         
         return None
-    except:
+    except Exception:
         logger.debug("TRACEBACK", exc_info=True)
         return None
 
@@ -400,7 +400,7 @@ def download_zip(url: str) -> int:
                 for chunk in r.iter_content(chunk_size=8192):
                     f.write(chunk)
         return 0
-    except:
+    except Exception:
         logger.debug("TRACEBACK", exc_info=True)
         return 1
 
@@ -420,7 +420,7 @@ def extract_update_archive() -> str | int:
             folder_name = zip.filelist[0].filename
             zip.extractall("storage/cache/update/")
         return folder_name
-    except:
+    except Exception:
         logger.debug("TRACEBACK", exc_info=True)
         return 1
 
@@ -453,7 +453,7 @@ def create_backup() -> int:
             zipdir("configs", zip)
             zipdir("plugins", zip)
         return 0
-    except:
+    except Exception:
         logger.debug("TRACEBACK", exc_info=True)
         return 1
 
@@ -472,7 +472,7 @@ def extract_backup_archive() -> bool:
         with zipfile.ZipFile("storage/cache/backup.zip", "r") as zip:
             zip.extractall("storage/cache/backup/")
         return True
-    except:
+    except Exception:
         logger.debug("TRACEBACK", exc_info=True)
         return False
 
@@ -539,7 +539,7 @@ def install_release(folder_name: str) -> int:
 
         _restore_plugin_configs(config_backups)
         return 0
-    except:
+    except Exception:
         logger.debug("TRACEBACK", exc_info=True)
         return 1
 
@@ -561,7 +561,7 @@ def install_backup() -> bool:
             else:
                 shutil.copytree(source, os.path.join(".", i), dirs_exist_ok=True)
         return True
-    except:
+    except Exception:
         logger.debug("TRACEBACK", exc_info=True)
         return False
 

@@ -120,7 +120,7 @@ class Cardinal(object):
                             response = requests.get("https://api.ipify.org?format=json", proxies=proxy_dict_for_check, timeout=10)
                             ip_address = response.json().get("ip", "unknown")
                             logger.info(_("crd_proxy_success", ip_address))
-                        except:
+                        except Exception:
                             pass
 
         pk_cfg = self.MAIN_CFG["Playerok"]
@@ -583,7 +583,7 @@ class Cardinal(object):
         try:
             UUID(uuid)
             return True
-        except:
+        except Exception:
             return False
 
     def load_plugins(self):

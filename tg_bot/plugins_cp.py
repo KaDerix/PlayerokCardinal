@@ -167,7 +167,7 @@ def init_plugins_cp(cardinal: Cardinal, *args):
         if cardinal.plugins[uuid].delete_handler:
             try:
                 cardinal.plugins[uuid].delete_handler(cardinal, c)
-            except:
+            except Exception:
                 logger.error(_("log_pl_delete_handler_err", cardinal.plugins[uuid].name))
                 logger.debug("TRACEBACK", exc_info=True)
 

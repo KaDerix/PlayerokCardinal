@@ -129,7 +129,7 @@ def init_proxy_cp(crd: Cardinal, *args):
             Thread(target=check_one_proxy, args=(proxy_str,), daemon=True).start()
         except ValueError:
             bot.send_message(m.chat.id, _("proxy_format"), reply_markup=kb)
-        except:
+        except Exception:
             bot.send_message(m.chat.id, _("proxy_adding_error"), reply_markup=kb)
             logger.debug("TRACEBACK", exc_info=True)
 

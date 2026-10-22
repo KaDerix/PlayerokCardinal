@@ -592,7 +592,7 @@ def init_auto_delivery_cp(crd: Cardinal, *args):
             with open(f"storage/products/{file_name}", "a", encoding="utf-8") as f:
                 f.write("\n")
                 f.write(products_text)
-        except:
+        except Exception:
             logger.debug("TRACEBACK", exc_info=True)
             keyboard = K().row(back_btn, try_again_btn)
             bot.reply_to(m, _("gf_add_goods_err"), reply_markup=keyboard)
@@ -676,7 +676,7 @@ def init_auto_delivery_cp(crd: Cardinal, *args):
                                   reply_markup=kb.products_files_list(offset))
 
             bot.answer_callback_query(c.id)
-        except:
+        except Exception:
             keyboard = K() \
                 .add(B(_("gl_back"), callback_data=f"{CBT.EDIT_PRODUCTS_FILE}:{file_index}:{offset}"))
             bot.edit_message_text(_("gf_deleting_err", file_name),

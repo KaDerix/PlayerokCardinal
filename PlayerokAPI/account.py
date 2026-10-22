@@ -197,7 +197,7 @@ class Account:
         :rtype: `requests.Response`
         """
         try: x_gql_op = payload.get("operationName", "viewer")
-        except: x_gql_op = "viewer"
+        except Exception: x_gql_op = "viewer"
         _headers = {
             "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
             "accept-language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
@@ -290,7 +290,7 @@ class Account:
         
         json = {}
         try: json = resp.json()
-        except: pass
+        except Exception: pass
         
         if "errors" in json:
             raise RequestPlayerokError(resp)

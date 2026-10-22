@@ -33,7 +33,7 @@ def init_default_cp(crd: Cardinal, *args):
         # Просто отвечаем на callback_query, чтобы убрать индикатор загрузки
         try:
             bot.answer_callback_query(c.id)
-        except:
+        except Exception:
             pass
 
     # ОТКЛЮЧЕНО: Этот обработчик мешает работе плагинов, так как перехватывает все callback'и

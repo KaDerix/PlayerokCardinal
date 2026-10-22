@@ -184,7 +184,7 @@ class TGBot:
         if del_msg:
             try:
                 self.bot.delete_message(chat_id, msg_id)
-            except:
+            except Exception:
                 pass
         return msg_id
 
@@ -247,7 +247,7 @@ class TGBot:
             return
         try:
             self.file_handlers[state["state"]](m)
-        except:
+        except Exception:
             logger.error(_("log_tg_handler_error"))
             logger.debug("TRACEBACK", exc_info=True)
 
@@ -269,7 +269,7 @@ class TGBot:
                 logger.debug("TRACEBACK", exc_info=True)
                 try:
                     bot_instance.send_message(message.chat.id, "❌ Произошла ошибка. Попробуйте через пару секунд...")
-                except:
+                except Exception:
                     pass
 
     def cbq_handler(self, handler, func, **kwargs):
@@ -416,7 +416,7 @@ class TGBot:
         )
         try:
             new_account.get()
-        except:
+        except Exception:
             logger.warning("Произошла ошибка")  # locale
             logger.debug("TRACEBACK", exc_info=True)
             self.bot.send_message(m.chat.id, _("token_error"))
@@ -430,7 +430,7 @@ class TGBot:
             try:
                 self.cardinal.account.get()
                 self.cardinal.balance = self.cardinal.get_balance()
-            except:
+            except Exception:
                 logger.warning("Произошла ошибка")  # locale
                 logger.debug("TRACEBACK", exc_info=True)
                 self.bot.send_message(m.chat.id, _("token_error"))
@@ -921,7 +921,7 @@ class TGBot:
         self.clear_state(m.chat.id, m.from_user.id, True)
         try:
             cooldown = float(m.text)
-        except:
+        except Exception:
             self.bot.reply_to(m, _("gl_error_try_again"))
             return
         if "Greetings" not in self.cardinal.MAIN_CFG:
@@ -1615,7 +1615,7 @@ class TGBot:
         while True:
             try:
                 self.bot.infinity_polling(logger_level=logging.ERROR)
-            except:
+            except Exception:
                 k_err += 1
                 logger.error(_("log_tg_update_error", k_err))
                 logger.debug("TRACEBACK", exc_info=True)
