@@ -8,15 +8,112 @@ from threading import Thread
 from datetime import datetime
 import logging
 import time
+import math
+import re
+import hashlib
+import os
+import tempfile
+import json
+from threading import RLock
+from functools import wraps
 
 if TYPE_CHECKING:
     from cardinal import Cardinal
 
-from PlayerokAPI.enums import ItemDealStatuses, TransactionProviderIds
+from PlayerokAPI.enums import ItemDealStatuses, TransactionProviderIds, TransactionProviderDirections, TransactionStatuses
 from PlayerokAPI.listener.events import NewDealEvent
 import Utils.cardinal_tools as ct
 
 logger = logging.getLogger("POC.automation")
+WITHDRAWAL_MUTEX = RLock()
+
+
+def synchronized_withdrawal(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        if function.__name__ == "switch_param" and len(args) > 1:
+            parts = str(getattr(args[1], "data", "")).split(":")
+            if parts[1:3] != ["Playerok", "autoWithdrawal"]:
+                return function(*args, **kwargs)
+        with WITHDRAWAL_MUTEX:
+            lock_path = "storage/cache/auto_withdrawal.lock"
+            os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+            try:
+                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                logger.error("Автовывод заблокирован: уже идёт операция или осталась блокировка после сбоя")
+                if len(args) > 1 and hasattr(args[0], "bot"):
+                    event = args[1]
+                    try:
+                        if hasattr(event, "data"):
+                            args[0].bot.answer_callback_query(event.id, "Операция вывода занята или заблокирована.", show_alert=True)
+                        else:
+                            args[0].bot.reply_to(event, "Операция вывода занята или заблокирована.")
+                    except Exception:
+                        logger.exception("Не удалось сообщить о блокировке автовывода")
+                return False
+            try:
+                if args and hasattr(args[0], "cardinal"):
+                    with open("configs/auto_withdrawal.json", "r", encoding="utf-8") as file:
+                        disk_cfg = json.load(file)
+                    if not isinstance(disk_cfg, dict):
+                        raise ValueError("Invalid withdrawal config")
+                    args[0].cardinal.auto_withdrawal_cfg = disk_cfg
+                return function(*args, **kwargs)
+            finally:
+                os.close(fd)
+                try:
+                    os.remove(lock_path)
+                except OSError:
+                    logger.exception("Не удалось удалить блокировку автовывода")
+    return wrapped
+
+
+def _save_withdrawal(cfg):
+    path = "configs/auto_withdrawal.json"
+    os.makedirs("configs", exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir="configs", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(cfg, file, ensure_ascii=False, indent=4)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+
+
+def is_valid_tron_address(address: str) -> bool:
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    if not isinstance(address, str) or len(address) != 34 or not address.startswith("T"):
+        return False
+    number = 0
+    for char in address:
+        if char not in alphabet:
+            return False
+        number = number * 58 + alphabet.index(char)
+    raw = number.to_bytes((number.bit_length() + 7) // 8, "big")
+    raw = b"\x00" * (len(address) - len(address.lstrip("1"))) + raw
+    return len(raw) == 25 and raw[0] == 0x41 and hashlib.sha256(hashlib.sha256(raw[:21]).digest()).digest()[:4] == raw[21:]
+
+
+def _verified_card_exists(account, card_id):
+    cursor = None
+    seen = set()
+    while True:
+        page = account.get_verified_cards(count=24, after_cursor=cursor)
+        if any(str(getattr(card, "id", "")) == str(card_id) for card in (page.bank_cards or [])):
+            return True
+        info = page.page_info
+        if info is None:
+            raise ValueError("Не удалось проверить список карт")
+        if not info.has_next_page:
+            return False
+        cursor = info.end_cursor
+        if not cursor or cursor in seen:
+            raise ValueError("Не удалось проверить все карты")
+        seen.add(cursor)
 
 
 def _cfg_bool(section: dict, key: str) -> bool:
@@ -50,6 +147,8 @@ def try_auto_complete_deal(c: "Cardinal", event: NewDealEvent) -> None:
             name = ""
 
     cfg = c.auto_complete_cfg or {}
+    if cfg.get("mode", "immediate") == "phrase":
+        return
     if name:
         if not ct.item_matches_filter(name, cfg):
             return
@@ -64,15 +163,47 @@ def try_auto_complete_deal(c: "Cardinal", event: NewDealEvent) -> None:
         logger.error(f"auto_complete deal {deal.id}: {e}")
 
 
+@synchronized_withdrawal
 def request_withdrawal(c: "Cardinal") -> bool:
-    cfg = c.auto_withdrawal_cfg
     try:
-        c.account.get()
-        balance = 0
-        if hasattr(c.account, "profile") and c.account.profile and c.account.profile.balance:
-            balance = getattr(c.account.profile.balance, "withdrawable", 0) or 0
+        with open("configs/auto_withdrawal.json", "r", encoding="utf-8") as file:
+            disk_cfg = json.load(file)
+        if not isinstance(disk_cfg, dict) or disk_cfg.get("enabled") is not True or disk_cfg.get("in_flight"):
+            return False
+        interval = int(disk_cfg.get("interval") or 86400)
+        last_time = disk_cfg.get("last_time")
+        if interval <= 0:
+            return False
+        if last_time:
+            last = datetime.fromisoformat(last_time)
+            if last.tzinfo is not None or (datetime.now() - last).total_seconds() < interval:
+                return False
+        c.auto_withdrawal_cfg = disk_cfg
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        logger.error("Автовывод остановлен: настройки не удалось безопасно проверить")
+        return False
+    return _request_withdrawal_once(c)
+
+
+def _request_withdrawal_once(c: "Cardinal") -> bool:
+    cfg = c.auto_withdrawal_cfg
+    withdrawal_requested = False
+    try:
+        if cfg.get("in_flight"):
+            logger.error("Автовывод остановлен: проверьте историю транзакций и снимите блокировку")
+            return False
+        threshold = cfg.get("min_amount")
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or not 501 <= threshold <= 1000000000:
+            logger.error("Автовывод остановлен: задайте корректный порог")
+            return False
+        fresh_balance = c.account.fetch_viewer_balance()
+        balance = getattr(fresh_balance, "withdrawable", None)
+        if isinstance(balance, bool) or not isinstance(balance, (int, float)) or not math.isfinite(balance):
+            raise ValueError("Не удалось получить актуальный доступный баланс")
         if balance <= 500:
             logger.info(f"Автовывод: баланс {balance}₽ слишком мал (мин. 500₽)")
+            return False
+        if balance < threshold:
             return False
 
         cred_type = (cfg.get("credentials_type") or "").lower()
@@ -95,14 +226,35 @@ def request_withdrawal(c: "Cardinal") -> bool:
             logger.warning("Автовывод: не указаны реквизиты")
             return False
 
+        if cred_type == "card" and not _verified_card_exists(c.account, account):
+            raise ValueError("Выбранная карта не найдена среди подтверждённых")
+        if cred_type == "sbp" and (not re.fullmatch(r"\+[1-9]\d{9,14}", str(account)) or not sbp_bank_member_id or not any(str(bank.id) == str(sbp_bank_member_id) for bank in c.account.get_sbp_bank_members())):
+            raise ValueError("Не удалось проверить телефон или банк СБП")
+        if cred_type == "usdt" and not is_valid_tron_address(account):
+            raise ValueError("Адрес USDT TRC20 некорректен")
+        providers = c.account.get_transaction_providers(direction=TransactionProviderDirections.OUT)
+        provider_info = next((entry for entry in providers if entry.id == provider), None)
+        limits = getattr(getattr(provider_info, "limits", None), "outgoing", None)
+        minimum, maximum = getattr(limits, "min", None), getattr(limits, "max", None)
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (minimum, maximum)) or minimum < 0 or maximum < minimum or not minimum <= balance <= maximum:
+            raise ValueError("Не удалось подтвердить лимиты вывода для выбранного способа")
+
+        if not c.autowithdrawal_enabled or cfg.get("enabled") is not True:
+            return False
+        cfg["in_flight"] = True
+        _save_withdrawal(cfg)
+        withdrawal_requested = True
         trans = c.account.request_withdrawal(
             provider=provider,
             account=account,
             value=balance,
             sbp_bank_member_id=sbp_bank_member_id,
         )
+        if trans is None or not getattr(trans, "id", None) or getattr(trans, "status", None) not in (TransactionStatuses.PENDING, TransactionStatuses.PROCESSING, TransactionStatuses.CONFIRMED):
+            raise RuntimeError("Playerok не подтвердил создание активной транзакции")
         cfg["last_time"] = datetime.now().isoformat()
-        ct.save_json_config("configs/auto_withdrawal.json", cfg)
+        cfg["in_flight"] = False
+        _save_withdrawal(cfg)
         c.auto_withdrawal_cfg = cfg
         logger.info(f"Создана транзакция на вывод {balance}₽")
         if c.telegram:
@@ -112,22 +264,36 @@ def request_withdrawal(c: "Cardinal") -> bool:
             Thread(target=c.telegram.send_notification, args=(text, None), daemon=True).start()
         return True
     except Exception as e:
-        logger.error(f"Ошибка автовывода: {e}")
+        cfg["enabled"] = False
+        try:
+            _save_withdrawal(cfg)
+        except Exception:
+            logger.exception("Не удалось сохранить остановку автовывода")
+        try:
+            c.MAIN_CFG["Playerok"]["autoWithdrawal"] = "0"
+            c.save_config(c.MAIN_CFG, "configs/_main.cfg")
+        except Exception:
+            logger.exception("Не удалось обновить переключатель автовывода")
+        if withdrawal_requested:
+            logger.error("Автовывод остановлен: проверьте историю транзакций перед повторным включением")
+        logger.error("Ошибка автовывода (%s)", type(e).__name__)
         if c.telegram:
             Thread(
                 target=c.telegram.send_notification,
-                args=(f"❌ Ошибка автовывода: {e}", None),
+                args=(("❌ Ошибка автовывода. Проверьте историю транзакций перед повторным включением." if withdrawal_requested else "❌ Автовывод остановлен: не удалось проверить баланс, реквизиты или лимиты. Проверьте настройки перед повторным включением."), None),
                 daemon=True,
             ).start()
         return False
 
 
 def withdrawal_loop(c: "Cardinal") -> None:
+    last_check = 0.0
     while True:
         try:
-            if c.autowithdrawal_enabled and c.auto_withdrawal_cfg.get("enabled"):
+            if c.autowithdrawal_enabled and c.auto_withdrawal_cfg.get("enabled") and time.monotonic() - last_check >= 60:
                 interval = int(c.auto_withdrawal_cfg.get("interval") or 86400)
                 if _should_run_interval(c.auto_withdrawal_cfg.get("last_time", ""), interval):
+                    last_check = time.monotonic()
                     request_withdrawal(c)
         except Exception as e:
             logger.debug(f"withdrawal_loop: {e}")

@@ -414,13 +414,14 @@ def auto_delivery_handler(c: Cardinal, event: NewDealEvent | ItemPaidEvent):
     given = ", ".join(products) if products else delivery_text[:80]
     logger.info(f"Товар для заказа $YELLOW#{deal.id}$RESET выдан: $CYAN{given}$RESET")
 
-    try:
-        from PlayerokAPI.enums import ItemDealStatuses
-        time.sleep(0.5)
-        c.account.update_deal(str(deal.id), ItemDealStatuses.SENT)
-        logger.info(f"Сделка $YELLOW#{deal.id}$RESET подтверждена (SENT) после автовыдачи")
-    except Exception as e:
-        logger.warning(f"Не удалось подтвердить сделку #{deal.id} после выдачи: {e}")
+    if (c.auto_complete_cfg or {}).get("mode", "immediate") != "phrase":
+        try:
+            from PlayerokAPI.enums import ItemDealStatuses
+            time.sleep(0.5)
+            c.account.update_deal(str(deal.id), ItemDealStatuses.SENT)
+            logger.info(f"Сделка $YELLOW#{deal.id}$RESET подтверждена (SENT) после автовыдачи")
+        except Exception as e:
+            logger.warning(f"Не удалось подтвердить сделку #{deal.id} после выдачи: {e}")
 
     if c.telegram:
         from tg_bot import utils

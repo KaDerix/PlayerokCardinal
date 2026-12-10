@@ -323,7 +323,7 @@ def generate_profile_text(cardinal: Cardinal) -> str:
     active_deals = 0
     rating = 0.0
     reviews_count = 0
-    active_lots = 0
+    active_lots = "недоступно"
 
     try:
         if not hasattr(account, "profile") or not account.profile:
@@ -336,11 +336,24 @@ def generate_profile_text(cardinal: Cardinal) -> str:
         pass
 
     try:
-        if cardinal.tg_profile:
-            active_lots = len(cardinal.tg_profile.get_common_lots())
-        elif hasattr(account, "profile") and account.profile:
-            items = account.profile.get_items(count=24)
-            active_lots = len(getattr(items, "items", []) or [])
+        from PlayerokAPI.enums import ItemStatuses
+        items = account.get_my_items(statuses=[ItemStatuses.APPROVED], count=24)
+        total = getattr(items, "total_count", None)
+        if total is not None:
+            active_lots = int(total)
+        else:
+            count = len(getattr(items, "items", []) or [])
+            info = getattr(items, "page_info", None)
+            seen = set()
+            while info and getattr(info, "has_next_page", False):
+                cursor = getattr(info, "end_cursor", None)
+                if not cursor or cursor in seen:
+                    raise ValueError("Не удалось получить все страницы товаров")
+                seen.add(cursor)
+                items = account.get_my_items(statuses=[ItemStatuses.APPROVED], count=24, after_cursor=cursor)
+                count += len(getattr(items, "items", []) or [])
+                info = getattr(items, "page_info", None)
+            active_lots = count
     except Exception:
         pass
 
@@ -349,7 +362,7 @@ def generate_profile_text(cardinal: Cardinal) -> str:
         deals = account.get_deals(
             count=24,
             statuses=[ItemDealStatuses.PAID, ItemDealStatuses.PENDING],
-            direction=ItemDealDirections.IN,
+            direction=ItemDealDirections.OUT,
         )
         if deals:
             active_deals = getattr(deals, "total_count", None) or len(getattr(deals, "deals", []) or [])

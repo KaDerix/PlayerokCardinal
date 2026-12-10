@@ -26,6 +26,7 @@ import logging
 from telebot.types import InlineKeyboardMarkup as K, InlineKeyboardButton as B, Message, CallbackQuery, BotCommand
 from tg_bot import utils, static_keyboards as skb, keyboards as kb, CBT
 from Utils import cardinal_tools, updater
+from Utils.playerok_automation import synchronized_withdrawal
 from locales.localizer import Localizer
 
 logger = logging.getLogger("TGBot")
@@ -840,13 +841,22 @@ class TGBot:
                        CBT.SEND_PK_MESSAGE, {"node_id": node_id, "username": username})
         self.bot.answer_callback_query(c.id)
 
-    def send_playerok_message(self, message: Message):
+    def send_playerok_message(self, message: Message, reply_node_id=None):
         """
         Отправляет сообщение в чат Playerok.
         """
-        data = self.get_state(message.chat.id, message.from_user.id)["data"]
-        node_id, username = data["node_id"], data["username"]
-        self.clear_state(message.chat.id, message.from_user.id, True)
+        if reply_node_id is None:
+            data = self.get_state(message.chat.id, message.from_user.id)["data"]
+            node_id, username = data["node_id"], data["username"]
+            self.clear_state(message.chat.id, message.from_user.id, True)
+        else:
+            node_id = reply_node_id
+            try:
+                chat = self.cardinal.account.get_chat(node_id)
+                username = chat.users[0].username if chat.users and hasattr(chat.users[0], 'username') else str(chat.users[0].id) if chat.users else ""
+            except Exception:
+                logger.exception("Ошибка получения чата %s", node_id)
+                username = ""
         response_text = message.text.strip()
         # В PlayerokAPI node_id это UUID (строка)
         result = self.cardinal.send_message(str(node_id), response_text, username)
@@ -869,6 +879,29 @@ class TGBot:
             )
             keyboard.row(B(f"🌐 {username}", url=f"https://playerok.com/chats/{node_id}"))
             self.bot.reply_to(message, _("msg_sending_error", node_id, username), reply_markup=keyboard)
+
+    def playerok_reply_target(self, message: Message):
+        if not message.from_user or message.from_user.id not in self.authorized_users:
+            return None
+        original = getattr(message, "reply_to_message", None)
+        sender = getattr(original, "from_user", None)
+        if not sender or sender.id != self.bot.get_me().id:
+            return None
+        markup = getattr(original, "reply_markup", None)
+        for row in getattr(markup, "keyboard", None) or []:
+            for button in row:
+                data = getattr(button, "callback_data", None) or ""
+                prefix = f"{CBT.SEND_PK_MESSAGE}:"
+                if data.startswith(prefix):
+                    node_id = data[len(prefix):]
+                    if re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", node_id):
+                        return node_id
+        return None
+
+    def reply_to_playerok_message(self, message: Message):
+        node_id = self.playerok_reply_target(message)
+        if node_id:
+            self.send_playerok_message(message, reply_node_id=node_id)
 
     def act_upload_image(self, m: Message):
         """
@@ -1228,12 +1261,27 @@ class TGBot:
                 raise
         self.bot.answer_callback_query(c.id)
 
+    @synchronized_withdrawal
     def switch_param(self, c: CallbackQuery):
         """
         Переключает переключаемые настройки POC.
         """
         split = c.data.split(":")
         section, option = split[1], split[2]
+
+        if section == "Playerok" and option == "autoWithdrawal" and self.cardinal.MAIN_CFG.get("Playerok", {}).get("autoWithdrawal", "0") == "0":
+            cfg = self.cardinal.auto_withdrawal_cfg
+            if cfg.get("in_flight"):
+                self.bot.answer_callback_query(c.id, "Сначала проверьте последнюю транзакцию: результат вывода неизвестен.", show_alert=True)
+                return
+            if not isinstance(cfg.get("min_amount"), int) or cfg["min_amount"] < 501:
+                self.bot.answer_callback_query(c.id, "Сначала задайте порог автовывода.", show_alert=True)
+                return
+            kind = cfg.get("credentials_type", "")
+            field = {"card": "card_id", "sbp": "sbp_phone_number", "usdt": "usdt_address"}.get(kind)
+            if not field or not cfg.get(field):
+                self.bot.answer_callback_query(c.id, "Сначала настройте реквизиты в configs/auto_withdrawal.json.", show_alert=True)
+                return
 
         if section == "Playerok" and option == "oldMsgGetMode":
             self.cardinal.switch_msg_get_mode()
@@ -1244,6 +1292,9 @@ class TGBot:
                 self.cardinal.MAIN_CFG[section][option] = "0"
             self.cardinal.MAIN_CFG[section][option] = str(int(not int(self.cardinal.MAIN_CFG[section][option])))
             self.cardinal.save_config(self.cardinal.MAIN_CFG, "configs/_main.cfg")
+            if section == "Playerok" and option == "autoWithdrawal":
+                self.cardinal.auto_withdrawal_cfg["enabled"] = self.cardinal.MAIN_CFG[section][option] == "1"
+                cardinal_tools.save_json_config("configs/auto_withdrawal.json", self.cardinal.auto_withdrawal_cfg)
             if section == "Playerok" and option == "autoCompleteDeals":
                 try:
                     enabled = self.cardinal.MAIN_CFG[section][option] == "1"
@@ -1276,6 +1327,226 @@ class TGBot:
         logger.info(_("log_param_changed", c.from_user.username, c.from_user.id, option, section,
                       self.cardinal.MAIN_CFG[section][option]))
         self.bot.answer_callback_query(c.id)
+
+    def automation_settings(self, c: CallbackQuery):
+        from Utils import scheduled_automation as automation
+        if c.data == "phrase_settings":
+            cfg = self.cardinal.auto_complete_cfg or {}
+            mode = "по фразе" if cfg.get("mode") == "phrase" else "текущий"
+            text = (f"Режим: {mode}. Для режима по фразе отправьте текст фразы. "
+                    "Для возврата к текущему режиму отправьте /default. "
+                    "Фраза ищется только в сообщениях продавца после создания сделки. "
+                    "Включите автоподтверждение в основных настройках.")
+            state = "phrase_settings_input"
+        else:
+            cfg = automation._read(automation.BUMP_CONFIG, automation.DEFAULT_BUMP)
+            text = ("Настройка автоподнятия премиум-товаров. Отправьте одной строкой:\n"
+                    "день ЧЧ:ММ, ночь ЧЧ:ММ, интервал дня (мин), интервал ночи (мин), "
+                    "макс. цена одного поднятия (₽), дневной лимит (₽).\n"
+                    "Пример: 08:00 00:00 120 240 20 100\n"
+                    "Команда /off отключит автоподнятие. Время — часовой пояс сервера.\n"
+                    "Нулевой лимит запрещает платные поднятия.\n"
+                    f"Сейчас: {'включено' if cfg.get('enabled') else 'выключено'}")
+            state = "bump_settings_input"
+        result = self.bot.send_message(c.message.chat.id, text, reply_markup=skb.CLEAR_STATE_BTN())
+        self.set_state(c.message.chat.id, result.id, c.from_user.id, state)
+        self.bot.answer_callback_query(c.id)
+
+    def set_phrase_settings(self, message: Message):
+        value = (message.text or "").strip()
+        if not value or len(value) > 256:
+            self.bot.reply_to(message, "Укажите фразу длиной от 1 до 256 символов.")
+            return
+        cfg = self.cardinal.auto_complete_cfg
+        if value == "/default":
+            cfg["mode"] = "immediate"
+        else:
+            cfg["mode"], cfg["phrase"] = "phrase", value
+        cardinal_tools.save_json_config("configs/auto_complete.json", cfg)
+        self.clear_state(message.chat.id, message.from_user.id, True)
+        self.bot.reply_to(message, "Режим подтверждения сохранён.")
+
+    def set_bump_settings(self, message: Message):
+        from datetime import datetime
+        from Utils import scheduled_automation as automation
+        value = (message.text or "").strip()
+        if value == "/off":
+            cfg = automation._read(automation.BUMP_CONFIG, automation.DEFAULT_BUMP)
+            cfg["enabled"] = False
+        else:
+            try:
+                day, night, day_m, night_m, max_price, daily_limit = value.split()
+                day_time = datetime.strptime(day, "%H:%M").time()
+                night_time = datetime.strptime(night, "%H:%M").time()
+                day_m, night_m = int(day_m), int(night_m)
+                max_price, daily_limit = float(max_price.replace(",", ".")), float(daily_limit.replace(",", "."))
+                if day_time == night_time or not 1 <= day_m <= 10080 or not 1 <= night_m <= 10080 or not 0 <= max_price <= 1000000 or not 0 <= daily_limit <= 10000000:
+                    raise ValueError()
+            except ValueError:
+                self.bot.reply_to(message, "Неверные параметры. Пример: 08:00 00:00 120 240 20 100")
+                return
+            cfg = {"enabled": True, "day_start": day, "night_start": night, "day_minutes": day_m,
+                   "night_minutes": night_m, "max_price": max_price, "daily_limit": daily_limit}
+        automation._write(automation.BUMP_CONFIG, cfg)
+        self.clear_state(message.chat.id, message.from_user.id, True)
+        self.bot.reply_to(message, "Настройки автоподнятия сохранены.")
+
+    @synchronized_withdrawal
+    def withdrawal_methods(self, call: CallbackQuery):
+        if call.from_user.id not in self.authorized_users or call.message.chat.type != "private":
+            self.bot.answer_callback_query(call.id, "Настройка доступна только в личном чате с ботом.", show_alert=True)
+            return
+        cfg = self.cardinal.auto_withdrawal_cfg
+        if cfg.get("in_flight"):
+            self.bot.answer_callback_query(call.id, "Проверьте последнюю транзакцию: результат вывода неизвестен.", show_alert=True)
+            return
+        if self.cardinal.autowithdrawal_enabled or cfg.get("enabled"):
+            self.bot.answer_callback_query(call.id, "Сначала выключите автовывод в основных настройках.", show_alert=True)
+            return
+        cfg["enabled"] = False
+        self.cardinal.MAIN_CFG["Playerok"]["autoWithdrawal"] = "0"
+        self.cardinal.save_config(self.cardinal.MAIN_CFG, "configs/_main.cfg")
+        cardinal_tools.save_json_config("configs/auto_withdrawal.json", cfg)
+        keyboard = K().row(B("💳 Сохранённая карта", callback_data="wd_method:card"), B("📱 СБП", callback_data="wd_method:sbp"))
+        keyboard.row(B("🪙 USDT", callback_data="wd_method:usdt"))
+        result = self.bot.send_message(call.message.chat.id, "Выберите способ вывода:", reply_markup=keyboard)
+        self.set_state(call.message.chat.id, result.id, call.from_user.id, "withdraw_method_select")
+        self.bot.answer_callback_query(call.id)
+
+    @synchronized_withdrawal
+    def withdrawal_method_selected(self, call: CallbackQuery):
+        if call.from_user.id not in self.authorized_users or call.message.chat.type != "private":
+            return
+        state = self.get_state(call.message.chat.id, call.from_user.id)
+        if not state or state.get("state") != "withdraw_method_select" or state.get("mid") != call.message.id or self.cardinal.auto_withdrawal_cfg.get("enabled") or self.cardinal.auto_withdrawal_cfg.get("in_flight"):
+            self.bot.answer_callback_query(call.id, "Выбор устарел. Откройте настройки заново.", show_alert=True)
+            return
+        kind = call.data.split(":", 1)[1]
+        if kind == "card":
+            cards = []
+            cursor = None
+            seen = set()
+            while True:
+                page = self.cardinal.account.get_verified_cards(count=24, after_cursor=cursor)
+                cards.extend(page.bank_cards or [])
+                info = page.page_info
+                if not info or not info.has_next_page:
+                    break
+                cursor = info.end_cursor
+                if not cursor or cursor in seen:
+                    raise ValueError("Invalid card pagination")
+                seen.add(cursor)
+            if not cards:
+                self.bot.answer_callback_query(call.id, "Нет сохранённых подтверждённых карт Playerok.", show_alert=True)
+                return
+            keyboard = K()
+            for index, card in enumerate(cards):
+                keyboard.row(B("Карта •••• " + str(card.card_last_four or "????"), callback_data=f"wd_card:{index}"))
+            result = self.bot.send_message(call.message.chat.id, "Выберите сохранённую карту:", reply_markup=keyboard)
+            self.set_state(call.message.chat.id, result.id, call.from_user.id, "withdraw_card_select", {"ids": [str(card.id) for card in cards]})
+        elif kind == "sbp":
+            result = self.bot.send_message(call.message.chat.id, "Введите часть названия банка для поиска:", reply_markup=skb.CLEAR_STATE_BTN())
+            self.set_state(call.message.chat.id, result.id, call.from_user.id, "withdraw_bank_search")
+        elif kind == "usdt":
+            result = self.bot.send_message(call.message.chat.id, "Введите адрес USDT в сети TRC20, который поддерживает Playerok:", reply_markup=skb.CLEAR_STATE_BTN())
+            self.set_state(call.message.chat.id, result.id, call.from_user.id, "withdraw_usdt_input")
+        self.bot.answer_callback_query(call.id)
+
+    @synchronized_withdrawal
+    def withdrawal_bank_search(self, message: Message):
+        if message.from_user.id not in self.authorized_users or message.chat.type != "private":
+            return
+        query = (message.text or "").strip().casefold()
+        if len(query) < 2:
+            self.bot.reply_to(message, "Введите не менее двух букв названия банка.")
+            return
+        banks = [bank for bank in self.cardinal.account.get_sbp_bank_members() if query in str(bank.name or "").casefold()][:30]
+        if not banks:
+            self.bot.reply_to(message, "Банк не найден. Попробуйте другое название.")
+            return
+        keyboard = K()
+        for index, bank in enumerate(banks):
+            keyboard.row(B(str(bank.name)[:60], callback_data=f"wd_bank:{index}"))
+        result = self.bot.send_message(message.chat.id, "Выберите банк:", reply_markup=keyboard)
+        self.set_state(message.chat.id, result.id, message.from_user.id, "withdraw_bank_select", {"ids": [str(bank.id) for bank in banks]})
+
+    @synchronized_withdrawal
+    def withdrawal_choice(self, call: CallbackQuery):
+        if call.from_user.id not in self.authorized_users or call.message.chat.type != "private":
+            return
+        kind, index = call.data.split(":", 1)
+        state_name = "withdraw_card_select" if kind == "wd_card" else "withdraw_bank_select"
+        state = self.get_state(call.message.chat.id, call.from_user.id)
+        if not state or state.get("state") != state_name or state.get("mid") != call.message.id or self.cardinal.auto_withdrawal_cfg.get("enabled") or self.cardinal.auto_withdrawal_cfg.get("in_flight"):
+            self.bot.answer_callback_query(call.id, "Выбор устарел. Откройте настройки заново.", show_alert=True)
+            return
+        try:
+            index = int(index)
+            ids = state["data"]["ids"]
+            if index < 0 or index >= len(ids):
+                raise ValueError()
+            selected = ids[index]
+        except (ValueError, KeyError, TypeError):
+            self.bot.answer_callback_query(call.id, "Неверный выбор.", show_alert=True)
+            return
+        if kind == "wd_card":
+            cfg = self.cardinal.auto_withdrawal_cfg
+            cfg.update(credentials_type="card", card_id=selected)
+            cardinal_tools.save_json_config("configs/auto_withdrawal.json", cfg)
+            self.clear_state(call.message.chat.id, call.from_user.id, True)
+            self.bot.send_message(call.message.chat.id, "Карта сохранена. Проверьте порог и включите автовывод в основных настройках.")
+        else:
+            result = self.bot.send_message(call.message.chat.id, "Введите номер телефона СБП в международном формате, например +79991234567:", reply_markup=skb.CLEAR_STATE_BTN())
+            self.set_state(call.message.chat.id, result.id, call.from_user.id, "withdraw_phone_input", {"bank_id": selected})
+        self.bot.answer_callback_query(call.id)
+
+    @synchronized_withdrawal
+    def withdrawal_destination(self, message: Message):
+        if message.from_user.id not in self.authorized_users or message.chat.type != "private":
+            return
+        state = self.get_state(message.chat.id, message.from_user.id)
+        if not state or self.cardinal.auto_withdrawal_cfg.get("enabled") or self.cardinal.auto_withdrawal_cfg.get("in_flight"):
+            return
+        value = (message.text or "").strip()
+        cfg = self.cardinal.auto_withdrawal_cfg
+        if state["state"] == "withdraw_phone_input":
+            phone = re.sub(r"[\s()\-]", "", value)
+            if not re.fullmatch(r"\+[1-9]\d{9,14}", phone):
+                self.bot.reply_to(message, "Введите номер в международном формате, например +79991234567.")
+                return
+            cfg.update(credentials_type="sbp", sbp_phone_number=phone, sbp_bank_id=state["data"]["bank_id"])
+        else:
+            from Utils.playerok_automation import is_valid_tron_address
+            if not is_valid_tron_address(value):
+                self.bot.reply_to(message, "Неверный адрес USDT TRC20. Проверьте сеть и адрес.")
+                return
+            cfg.update(credentials_type="usdt", usdt_address=value)
+        cardinal_tools.save_json_config("configs/auto_withdrawal.json", cfg)
+        self.clear_state(message.chat.id, message.from_user.id, True)
+        try:
+            self.bot.delete_message(message.chat.id, message.id)
+        except Exception:
+            pass
+        self.bot.send_message(message.chat.id, "Реквизиты сохранены. Проверьте порог и включите автовывод в основных настройках.")
+
+    def set_withdrawal_threshold_prompt(self, c: CallbackQuery):
+        result = self.bot.send_message(c.message.chat.id, "Введите порог автовывода в рублях (от 501). Способ вывода выбирается в основных настройках; интервал задаётся в configs/auto_withdrawal.json.", reply_markup=skb.CLEAR_STATE_BTN())
+        self.set_state(c.message.chat.id, result.id, c.from_user.id, "withdraw_threshold_input")
+        self.bot.answer_callback_query(c.id)
+
+    @synchronized_withdrawal
+    def set_withdrawal_threshold(self, message: Message):
+        try:
+            amount = int(message.text.strip())
+            if not 501 <= amount <= 1000000000:
+                raise ValueError()
+        except ValueError:
+            self.bot.reply_to(message, "Введите целую сумму от 501 до 1000000000 рублей.")
+            return
+        self.cardinal.auto_withdrawal_cfg["min_amount"] = amount
+        cardinal_tools.save_json_config("configs/auto_withdrawal.json", self.cardinal.auto_withdrawal_cfg)
+        self.clear_state(message.chat.id, message.from_user.id, True)
+        self.bot.reply_to(message, f"Порог автовывода: {amount} ₽.")
 
     def switch_chat_notification(self, c: CallbackQuery):
         split = c.data.split(":")
@@ -1456,6 +1727,21 @@ class TGBot:
         self.cbq_handler(self.extend_new_message_notification, lambda c: c.data.startswith(f"{CBT.EXTEND_CHAT}:"))
         self.msg_handler(self.send_playerok_message,
                          func=lambda m: self.check_state(m.chat.id, m.from_user.id, CBT.SEND_PK_MESSAGE))
+        self.cbq_handler(self.set_withdrawal_threshold_prompt, lambda c: c.data == "withdraw_threshold")
+        self.cbq_handler(self.withdrawal_methods, lambda c: c.data == "withdraw_methods")
+        self.cbq_handler(self.withdrawal_method_selected, lambda c: c.data in ("wd_method:card", "wd_method:sbp", "wd_method:usdt"))
+        self.cbq_handler(self.withdrawal_choice, lambda c: c.data.startswith(("wd_card:", "wd_bank:")))
+        self.msg_handler(self.withdrawal_bank_search, func=lambda m: self.check_state(m.chat.id, m.from_user.id, "withdraw_bank_search"))
+        self.msg_handler(self.withdrawal_destination, func=lambda m: self.check_state(m.chat.id, m.from_user.id, "withdraw_phone_input") or self.check_state(m.chat.id, m.from_user.id, "withdraw_usdt_input"))
+        self.cbq_handler(self.automation_settings, lambda c: c.data in ("phrase_settings", "bump_settings"))
+        self.msg_handler(self.set_phrase_settings,
+                         func=lambda m: self.check_state(m.chat.id, m.from_user.id, "phrase_settings_input"))
+        self.msg_handler(self.set_bump_settings,
+                         func=lambda m: self.check_state(m.chat.id, m.from_user.id, "bump_settings_input"))
+        self.msg_handler(self.set_withdrawal_threshold,
+                         func=lambda m: self.check_state(m.chat.id, m.from_user.id, "withdraw_threshold_input"))
+        self.msg_handler(self.reply_to_playerok_message,
+                         func=lambda m: bool(m.text and m.text.strip() and self.playerok_reply_target(m)))
         self.cbq_handler(self.ask_confirm_refund, lambda c: c.data.startswith(f"{CBT.REQUEST_REFUND}:"))
         self.cbq_handler(self.cancel_refund, lambda c: c.data.startswith(f"{CBT.REFUND_CANCELLED}:"))
         self.cbq_handler(self.refund, lambda c: c.data.startswith(f"{CBT.REFUND_CONFIRMED}:"))

@@ -375,6 +375,22 @@ class Cardinal(object):
                 logger.error(f"Ошибка в обработчике {handler_name}: {e}")
                 logger.debug("TRACEBACK", exc_info=True)
 
+    def is_sale_event(self, event):
+        deal = getattr(event, "deal", None)
+        direction = getattr(deal, "direction", None)
+        if direction is None and getattr(deal, "id", None):
+            try:
+                full_deal = self.account.get_deal(str(deal.id))
+                if full_deal:
+                    event.deal = full_deal
+                    direction = getattr(full_deal, "direction", None)
+            except Exception:
+                logger.warning("Не удалось определить направление сделки %s", deal.id, exc_info=True)
+        if direction != PlayerokAPI.enums.ItemDealDirections.OUT:
+            logger.info("Событие сделки %s пропущено: это не подтверждённая продажа", getattr(deal, "id", "?"))
+            return False
+        return True
+
     def process_events(self):
         """Обрабатывает события от EventListener"""
         instance_id = self.run_id
@@ -402,6 +418,12 @@ class Cardinal(object):
                 break
             
             event_type = event.type
+            sale_events = (PlayerokAPI.enums.EventTypes.NEW_DEAL, PlayerokAPI.enums.EventTypes.ITEM_PAID,
+                           PlayerokAPI.enums.EventTypes.ITEM_SENT, PlayerokAPI.enums.EventTypes.DEAL_CONFIRMED,
+                           PlayerokAPI.enums.EventTypes.DEAL_ROLLED_BACK, PlayerokAPI.enums.EventTypes.DEAL_HAS_PROBLEM,
+                           PlayerokAPI.enums.EventTypes.DEAL_PROBLEM_RESOLVED)
+            if event_type in sale_events and not self.is_sale_event(event):
+                continue
             if event_type in events_handlers:
                 for handler in events_handlers[event_type]:
                     try:
@@ -419,6 +441,28 @@ class Cardinal(object):
         from Utils import playerok_automation
         Thread(target=playerok_automation.withdrawal_loop, args=(self,), daemon=True).start()
         Thread(target=playerok_automation.auto_disable_loop, args=(self,), daemon=True).start()
+        from Utils import scheduled_automation
+        Thread(target=scheduled_automation.confirm_loop, args=(self,), daemon=True).start()
+        Thread(target=scheduled_automation.bump_loop, args=(self,), daemon=True).start()
+        Thread(target=self.notify_new_releases_loop, daemon=True).start()
+
+    def notify_new_releases_loop(self):
+        import html
+        from Utils import updater
+        from tg_bot.utils import NotificationTypes
+        announced = set()
+        while True:
+            try:
+                if self.telegram:
+                    releases = updater.get_pending_releases(f"v{self.VERSION}")
+                    for release in releases or []:
+                        if release.name not in announced:
+                            text = f"🆕 Доступно обновление Playerok Cardinal: <b>{html.escape(release.name)}</b>\n\nДля установки откройте /update."
+                            self.telegram.send_notification(text, notification_type=NotificationTypes.important_announcement)
+                            announced.add(release.name)
+            except Exception:
+                logger.exception("Не удалось проверить обновления")
+            time.sleep(3600)
 
     def run(self):
         self.run_id += 1

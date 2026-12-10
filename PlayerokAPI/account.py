@@ -231,8 +231,9 @@ class Account:
                 
         def make_req():
             err = ""
+            max_attempts = 1 if x_gql_op in {"requestWithdrawal", "increaseItemPriorityStatus", "updateDeal"} else 3
 
-            for attempt in range(3):
+            for attempt in range(max_attempts):
                 try:
                     if method == "get":
                         r = self.__curl_session.get(
@@ -262,8 +263,8 @@ class Account:
                 except Exception as e:
                     err = str(e)
                     logger.debug(f"Ошибка при отправке запроса: {e}")
-                    logger.debug(f"Отправляю запрос повторно...")
-                    if attempt < 2:
+                    if attempt + 1 < max_attempts:
+                        logger.debug("Отправляю запрос повторно...")
                         time.sleep(0.5 * (attempt + 1))
 
             raise RequestSendingError(url, err)

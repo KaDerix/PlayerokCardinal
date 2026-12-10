@@ -120,6 +120,10 @@ def main_settings(c: Cardinal) -> K:
              B(f"❔", None, f"{CBT.OLD_MOD_HELP}"))
 
     kb = kb.add(B(_("gs_keep_sent_messages_unread", l('keepSentMessagesUnread')), None, f"{p}:keepSentMessagesUnread"))
+    kb = kb.add(B("💰 Порог автовывода", None, "withdraw_threshold"))
+    kb = kb.add(B("🏦 Способ автовывода", None, "withdraw_methods"))
+    kb = kb.add(B("🕒 Автоподнятие", None, "bump_settings"))
+    kb = kb.add(B("✅ Режим подтверждения", None, "phrase_settings"))
     kb = kb.add(B(_("gl_back"), None, CBT.MAIN))
     return kb
 
