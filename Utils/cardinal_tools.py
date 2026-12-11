@@ -272,7 +272,7 @@ DEFAULT_AUTO_COMPLETE = {
 
 DEFAULT_AUTO_WITHDRAWAL = {
     "enabled": False,
-    "interval": 86400,
+    "interval": 300,
     "last_time": "",
     "credentials_type": "",
     "card_id": "",
@@ -352,11 +352,23 @@ def load_json_config(path: str, default: dict) -> dict:
 
 
 def save_json_config(path: str, data: dict) -> None:
-    directory = os.path.dirname(path)
-    if directory and not os.path.exists(directory):
-        os.makedirs(directory)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4, ensure_ascii=False)
+    import tempfile
+    directory = os.path.dirname(path) or "."
+    if not os.path.exists(directory):
+        os.makedirs(directory, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(dir=directory, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=4, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
 
 
 def ensure_automation_configs() -> None:

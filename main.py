@@ -36,7 +36,7 @@ from cardinal import Cardinal
 import Utils.exceptions as excs
 from Utils.banner import build_banner
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 Utils.cardinal_tools.set_console_title(f"Playerok Cardinal v{VERSION}")
 

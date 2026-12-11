@@ -38,30 +38,42 @@ def synchronized_withdrawal(function):
         with WITHDRAWAL_MUTEX:
             lock_path = "storage/cache/auto_withdrawal.lock"
             os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-            try:
-                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            except FileExistsError:
-                logger.error("Автовывод заблокирован: уже идёт операция или осталась блокировка после сбоя")
-                if len(args) > 1 and hasattr(args[0], "bot"):
-                    event = args[1]
-                    try:
-                        if hasattr(event, "data"):
-                            args[0].bot.answer_callback_query(event.id, "Операция вывода занята или заблокирована.", show_alert=True)
-                        else:
-                            args[0].bot.reply_to(event, "Операция вывода занята или заблокирована.")
-                    except Exception:
-                        logger.exception("Не удалось сообщить о блокировке автовывода")
-                return False
+            fd = None
+            wait_deadline = time.monotonic() + (5.0 if function.__name__ != "request_withdrawal" else 0.0)
+            while True:
+                try:
+                    fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                    break
+                except FileExistsError:
+                    if time.monotonic() < wait_deadline:
+                        time.sleep(0.2)
+                        continue
+                    logger.error("Автовывод заблокирован: уже идёт операция или осталась блокировка после сбоя")
+                    if len(args) > 1 and hasattr(args[0], "bot"):
+                        event = args[1]
+                        try:
+                            if hasattr(event, "data"):
+                                args[0].bot.answer_callback_query(event.id, "Операция вывода занята или заблокирована.", show_alert=True)
+                            else:
+                                args[0].bot.reply_to(event, "Операция вывода занята или заблокирована.")
+                        except Exception:
+                            logger.exception("Не удалось сообщить о блокировке автовывода")
+                    return False
             try:
                 if args and hasattr(args[0], "cardinal"):
-                    with open("configs/auto_withdrawal.json", "r", encoding="utf-8") as file:
-                        disk_cfg = json.load(file)
-                    if not isinstance(disk_cfg, dict):
-                        raise ValueError("Invalid withdrawal config")
-                    args[0].cardinal.auto_withdrawal_cfg = disk_cfg
+                    cfg_path = "configs/auto_withdrawal.json"
+                    if os.path.exists(cfg_path):
+                        with open(cfg_path, "r", encoding="utf-8") as file:
+                            disk_cfg = json.load(file)
+                        if not isinstance(disk_cfg, dict):
+                            raise ValueError("Invalid withdrawal config")
+                        args[0].cardinal.auto_withdrawal_cfg = disk_cfg
+                    elif not isinstance(args[0].cardinal.auto_withdrawal_cfg, dict):
+                        args[0].cardinal.auto_withdrawal_cfg = dict(ct.DEFAULT_AUTO_WITHDRAWAL)
                 return function(*args, **kwargs)
             finally:
-                os.close(fd)
+                if fd is not None:
+                    os.close(fd)
                 try:
                     os.remove(lock_path)
                 except OSError:
@@ -170,7 +182,7 @@ def request_withdrawal(c: "Cardinal") -> bool:
             disk_cfg = json.load(file)
         if not isinstance(disk_cfg, dict) or disk_cfg.get("enabled") is not True or disk_cfg.get("in_flight"):
             return False
-        interval = int(disk_cfg.get("interval") or 86400)
+        interval = int(disk_cfg.get("interval") or 300)
         last_time = disk_cfg.get("last_time")
         if interval <= 0:
             return False
@@ -236,8 +248,13 @@ def _request_withdrawal_once(c: "Cardinal") -> bool:
         provider_info = next((entry for entry in providers if entry.id == provider), None)
         limits = getattr(getattr(provider_info, "limits", None), "outgoing", None)
         minimum, maximum = getattr(limits, "min", None), getattr(limits, "max", None)
-        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (minimum, maximum)) or minimum < 0 or maximum < minimum or not minimum <= balance <= maximum:
-            raise ValueError("Не удалось подтвердить лимиты вывода для выбранного способа")
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in (minimum, maximum)) or minimum < 0 or maximum < minimum:
+            raise RuntimeError("Не удалось подтвердить лимиты вывода для выбранного способа")
+        if balance < minimum:
+            logger.info(f"Автовывод: баланс {balance}₽ меньше минимума провайдера ({minimum}₽)")
+            return False
+        if balance > maximum:
+            balance = maximum
 
         if not c.autowithdrawal_enabled or cfg.get("enabled") is not True:
             return False
@@ -264,23 +281,27 @@ def _request_withdrawal_once(c: "Cardinal") -> bool:
             Thread(target=c.telegram.send_notification, args=(text, None), daemon=True).start()
         return True
     except Exception as e:
-        cfg["enabled"] = False
-        try:
-            _save_withdrawal(cfg)
-        except Exception:
-            logger.exception("Не удалось сохранить остановку автовывода")
-        try:
-            c.MAIN_CFG["Playerok"]["autoWithdrawal"] = "0"
-            c.save_config(c.MAIN_CFG, "configs/_main.cfg")
-        except Exception:
-            logger.exception("Не удалось обновить переключатель автовывода")
+        # Выключаем автовывод только если запрос уже ушёл в Playerok (риск дубля)
+        # или сломаны сами реквизиты (ValueError). Временные сбои сети/API до отправки не должны ломать автовывод.
+        should_disable = withdrawal_requested or isinstance(e, ValueError)
+        if should_disable:
+            cfg["enabled"] = False
+            try:
+                _save_withdrawal(cfg)
+            except Exception:
+                logger.exception("Не удалось сохранить остановку автовывода")
+            try:
+                c.MAIN_CFG["Playerok"]["autoWithdrawal"] = "0"
+                c.save_config(c.MAIN_CFG, "configs/_main.cfg")
+            except Exception:
+                logger.exception("Не удалось обновить переключатель автовывода")
         if withdrawal_requested:
             logger.error("Автовывод остановлен: проверьте историю транзакций перед повторным включением")
-        logger.error("Ошибка автовывода (%s)", type(e).__name__)
-        if c.telegram:
+        logger.error("Ошибка автовывода (%s): %s", type(e).__name__, e)
+        if c.telegram and should_disable:
             Thread(
                 target=c.telegram.send_notification,
-                args=(("❌ Ошибка автовывода. Проверьте историю транзакций перед повторным включением." if withdrawal_requested else "❌ Автовывод остановлен: не удалось проверить баланс, реквизиты или лимиты. Проверьте настройки перед повторным включением."), None),
+                args=(("❌ Ошибка автовывода. Проверьте историю транзакций перед повторным включением." if withdrawal_requested else f"❌ Автовывод остановлен: {e}. Проверьте настройки перед повторным включением."), None),
                 daemon=True,
             ).start()
         return False
@@ -291,7 +312,7 @@ def withdrawal_loop(c: "Cardinal") -> None:
     while True:
         try:
             if c.autowithdrawal_enabled and c.auto_withdrawal_cfg.get("enabled") and time.monotonic() - last_check >= 60:
-                interval = int(c.auto_withdrawal_cfg.get("interval") or 86400)
+                interval = int(c.auto_withdrawal_cfg.get("interval") or 300)
                 if _should_run_interval(c.auto_withdrawal_cfg.get("last_time", ""), interval):
                     last_check = time.monotonic()
                     request_withdrawal(c)

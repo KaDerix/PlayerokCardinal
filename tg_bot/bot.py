@@ -857,9 +857,35 @@ class TGBot:
             except Exception:
                 logger.exception("Ошибка получения чата %s", node_id)
                 username = ""
-        response_text = message.text.strip()
-        # В PlayerokAPI node_id это UUID (строка)
-        result = self.cardinal.send_message(str(node_id), response_text, username)
+        if getattr(message, "photo", None):
+            import tempfile
+            photo = message.photo[-1]
+            if getattr(photo, "file_size", 0) >= 20971520:
+                self.bot.reply_to(message, "❌ Размер файла не должен превышать 20МБ.")
+                return
+            tmp_path = None
+            try:
+                file_info = self.bot.get_file(photo.file_id)
+                raw = self.bot.download_file(file_info.file_path)
+                ext = os.path.splitext(file_info.file_path or "")[1] or ".jpg"
+                with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
+                    tmp.write(raw)
+                    tmp_path = tmp.name
+                caption = (getattr(message, "caption", None) or "").strip()
+                result = self.cardinal.send_message(str(node_id), caption, username, watermark=False, photo_paths=[tmp_path])
+            except Exception:
+                logger.exception("Ошибка отправки фото через reply в чат %s", node_id)
+                result = False
+            finally:
+                if tmp_path and os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
+        else:
+            response_text = (message.text or "").strip()
+            # В PlayerokAPI node_id это UUID (строка)
+            result = self.cardinal.send_message(str(node_id), response_text, username)
         if result:
             # Создаем клавиатуру вручную, так как reply ожидает int, а у нас UUID
             from telebot.types import InlineKeyboardMarkup as K, InlineKeyboardButton as B
@@ -1294,6 +1320,8 @@ class TGBot:
             self.cardinal.save_config(self.cardinal.MAIN_CFG, "configs/_main.cfg")
             if section == "Playerok" and option == "autoWithdrawal":
                 self.cardinal.auto_withdrawal_cfg["enabled"] = self.cardinal.MAIN_CFG[section][option] == "1"
+                if self.cardinal.auto_withdrawal_cfg.get("interval") in (None, 0, 86400):
+                    self.cardinal.auto_withdrawal_cfg["interval"] = 300
                 cardinal_tools.save_json_config("configs/auto_withdrawal.json", self.cardinal.auto_withdrawal_cfg)
             if section == "Playerok" and option == "autoCompleteDeals":
                 try:
@@ -1318,6 +1346,9 @@ class TGBot:
         if section == "Telegram":
             self.bot.edit_message_reply_markup(c.message.chat.id, c.message.id,
                                                reply_markup=kb.authorized_users(self.cardinal, offset=int(split[3])))
+        elif section == "Playerok" and option == "autoWithdrawal":
+            self.bot.edit_message_reply_markup(c.message.chat.id, c.message.id,
+                                               reply_markup=kb.auto_withdrawal_settings(self.cardinal))
         elif section in sections:
             self.bot.edit_message_reply_markup(c.message.chat.id, c.message.id,
                                                reply_markup=sections[section](self.cardinal))
@@ -1354,8 +1385,8 @@ class TGBot:
 
     def set_phrase_settings(self, message: Message):
         value = (message.text or "").strip()
-        if not value or len(value) > 256:
-            self.bot.reply_to(message, "Укажите фразу длиной от 1 до 256 символов.")
+        if not value or len(value) > 512:
+            self.bot.reply_to(message, "Укажите фразу длиной от 1 до 512 символов.")
             return
         cfg = self.cardinal.auto_complete_cfg
         if value == "/default":
@@ -1388,6 +1419,14 @@ class TGBot:
             cfg = {"enabled": True, "day_start": day, "night_start": night, "day_minutes": day_m,
                    "night_minutes": night_m, "max_price": max_price, "daily_limit": daily_limit}
         automation._write(automation.BUMP_CONFIG, cfg)
+        # Сбрасываем старые зависшие блокировки uncertain при обновлении настроек
+        try:
+            state = automation._read(automation.BUMP_STATE, {})
+            if state.get("uncertain"):
+                state["uncertain"] = []
+                automation._write(automation.BUMP_STATE, state)
+        except Exception:
+            logger.debug("Не удалось очистить uncertain в bump state", exc_info=True)
         self.clear_state(message.chat.id, message.from_user.id, True)
         self.bot.reply_to(message, "Настройки автоподнятия сохранены.")
 
@@ -1401,7 +1440,7 @@ class TGBot:
             self.bot.answer_callback_query(call.id, "Проверьте последнюю транзакцию: результат вывода неизвестен.", show_alert=True)
             return
         if self.cardinal.autowithdrawal_enabled or cfg.get("enabled"):
-            self.bot.answer_callback_query(call.id, "Сначала выключите автовывод в основных настройках.", show_alert=True)
+            self.bot.answer_callback_query(call.id, "Сначала выключите авто-вывод в этом разделе.", show_alert=True)
             return
         cfg["enabled"] = False
         self.cardinal.MAIN_CFG["Playerok"]["autoWithdrawal"] = "0"
@@ -1494,7 +1533,7 @@ class TGBot:
             cfg.update(credentials_type="card", card_id=selected)
             cardinal_tools.save_json_config("configs/auto_withdrawal.json", cfg)
             self.clear_state(call.message.chat.id, call.from_user.id, True)
-            self.bot.send_message(call.message.chat.id, "Карта сохранена. Проверьте порог и включите автовывод в основных настройках.")
+            self.bot.send_message(call.message.chat.id, "Карта сохранена. Проверьте порог и включите авто-вывод в разделе «💸 Авто-вывод».")
         else:
             result = self.bot.send_message(call.message.chat.id, "Введите номер телефона СБП в международном формате, например +79991234567:", reply_markup=skb.CLEAR_STATE_BTN())
             self.set_state(call.message.chat.id, result.id, call.from_user.id, "withdraw_phone_input", {"bank_id": selected})
@@ -1527,24 +1566,36 @@ class TGBot:
             self.bot.delete_message(message.chat.id, message.id)
         except Exception:
             pass
-        self.bot.send_message(message.chat.id, "Реквизиты сохранены. Проверьте порог и включите автовывод в основных настройках.")
+        self.bot.send_message(message.chat.id, "Реквизиты сохранены. Проверьте порог и включите авто-вывод в разделе «💸 Авто-вывод».")
 
     def set_withdrawal_threshold_prompt(self, c: CallbackQuery):
-        result = self.bot.send_message(c.message.chat.id, "Введите порог автовывода в рублях (от 501). Способ вывода выбирается в основных настройках; интервал задаётся в configs/auto_withdrawal.json.", reply_markup=skb.CLEAR_STATE_BTN())
+        current = (self.cardinal.auto_withdrawal_cfg or {}).get("min_amount")
+        current_line = f"Текущий порог: {current} ₽.\n" if isinstance(current, (int, float)) and current >= 501 else ""
+        result = self.bot.send_message(
+            c.message.chat.id,
+            f"{current_line}Введите порог автовывода в рублях (от 501). Вывод срабатывает при достижении порога (пауза между выводами — 5 мин).",
+            reply_markup=skb.CLEAR_STATE_BTN(),
+        )
         self.set_state(c.message.chat.id, result.id, c.from_user.id, "withdraw_threshold_input")
         self.bot.answer_callback_query(c.id)
 
     @synchronized_withdrawal
     def set_withdrawal_threshold(self, message: Message):
         try:
-            amount = int(message.text.strip())
+            amount = int((message.text or "").strip())
             if not 501 <= amount <= 1000000000:
                 raise ValueError()
         except ValueError:
             self.bot.reply_to(message, "Введите целую сумму от 501 до 1000000000 рублей.")
             return
-        self.cardinal.auto_withdrawal_cfg["min_amount"] = amount
-        cardinal_tools.save_json_config("configs/auto_withdrawal.json", self.cardinal.auto_withdrawal_cfg)
+        cfg = self.cardinal.auto_withdrawal_cfg
+        cfg["min_amount"] = amount
+        if cfg.get("interval") in (None, 0, 86400):
+            cfg["interval"] = 300
+        cfg["last_time"] = ""
+        # Сохраняем текущий статус включённости синхронным с MAIN_CFG
+        cfg["enabled"] = self.cardinal.MAIN_CFG.get("Playerok", {}).get("autoWithdrawal", "0") == "1"
+        cardinal_tools.save_json_config("configs/auto_withdrawal.json", cfg)
         self.clear_state(message.chat.id, message.from_user.id, True)
         self.bot.reply_to(message, f"Порог автовывода: {amount} ₽.")
 
@@ -1593,6 +1644,17 @@ class TGBot:
             self.ignore_unauthorized_users(c)
             return
         section = c.data.split(":")[1]
+        aw_cfg = self.cardinal.auto_withdrawal_cfg or {}
+        aw_amount = aw_cfg.get("min_amount")
+        aw_threshold = f"{aw_amount} ₽" if isinstance(aw_amount, (int, float)) and aw_amount >= 501 else "не задан"
+        aw_methods = {"card": "Сохранённая карта", "sbp": "СБП", "usdt": "USDT (TRC20)"}
+        aw_method = aw_methods.get((aw_cfg.get("credentials_type") or "").lower(), "не выбран")
+        aw_desc = (
+            "💸 <b>Настройки авто-вывода</b>\n\n"
+            f"💰 Порог: <b>{aw_threshold}</b>\n"
+            f"🏦 Способ: <b>{aw_method}</b>\n"
+            "⏱ Пауза между выводами: <b>5 мин</b>"
+        )
         sections = {
             "lang": (_("desc_lang"), kb.language_settings, [self.cardinal]),
             "main": (_("desc_gs"), kb.main_settings, [self.cardinal]),
@@ -1600,6 +1662,7 @@ class TGBot:
             "bl": (_("desc_bl"), kb.blacklist_settings, [self.cardinal]),
             "ar": (_("desc_ar"), skb.AR_SETTINGS, []),
             "ad": (_("desc_ad"), skb.AD_SETTINGS, []),
+            "aw": (aw_desc, kb.auto_withdrawal_settings, [self.cardinal]),
             "mv": (_("desc_mv"), kb.new_message_view_settings, [self.cardinal]),
             "gr": (_("desc_gr", utils.escape(self.cardinal.MAIN_CFG.get('Greetings', {}).get('greetingsText', ''))),
                    kb.greeting_settings, [self.cardinal]),
@@ -1741,7 +1804,8 @@ class TGBot:
         self.msg_handler(self.set_withdrawal_threshold,
                          func=lambda m: self.check_state(m.chat.id, m.from_user.id, "withdraw_threshold_input"))
         self.msg_handler(self.reply_to_playerok_message,
-                         func=lambda m: bool(m.text and m.text.strip() and self.playerok_reply_target(m)))
+                         content_types=["text", "photo"],
+                         func=lambda m: bool(((m.text and m.text.strip()) or m.photo) and self.playerok_reply_target(m)))
         self.cbq_handler(self.ask_confirm_refund, lambda c: c.data.startswith(f"{CBT.REQUEST_REFUND}:"))
         self.cbq_handler(self.cancel_refund, lambda c: c.data.startswith(f"{CBT.REFUND_CANCELLED}:"))
         self.cbq_handler(self.refund, lambda c: c.data.startswith(f"{CBT.REFUND_CONFIRMED}:"))

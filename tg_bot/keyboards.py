@@ -112,20 +112,31 @@ def main_settings(c: Cardinal) -> K:
         .row(B(_("gs_nultidelivery", l('multiDelivery')), None, f"{p}:multiDelivery"),
              B(_("gs_autorestore", l('autoRestore')), None, f"{p}:autoRestore")) \
         .add(B(_("gs_autorestore_excl"), None, CBT.AR_EXCL)) \
-        .row(B(_("gs_autodisable", l('autoDisable')), None, f"{p}:autoDisable"),
-             B(_("gs_autocomplete", l('autoCompleteDeals')), None, f"{p}:autoCompleteDeals")) \
-        .row(B(_("gs_autowithdrawal", l('autoWithdrawal')), None, f"{p}:autoWithdrawal")) \
-        .row(B(get_restore_mode_text(), None, f"{CBT.SWITCH_RESTORE_PRIORITY}")) \
+        .add(B(get_restore_mode_text(), None, f"{CBT.SWITCH_RESTORE_PRIORITY}")) \
+        .add(B(_("gs_autodisable", l('autoDisable')), None, f"{p}:autoDisable")) \
+        .add(B(_("gs_autocomplete", l('autoCompleteDeals')), None, f"{p}:autoCompleteDeals")) \
+        .row(B("✅ Режим подтверждения", None, "phrase_settings"),
+             B("🕒 Автоподнятие", None, "bump_settings")) \
         .row(B(_("gs_old_msg_mode", l('oldMsgGetMode')), None, f"{p}:oldMsgGetMode"),
-             B(f"❔", None, f"{CBT.OLD_MOD_HELP}"))
-
-    kb = kb.add(B(_("gs_keep_sent_messages_unread", l('keepSentMessagesUnread')), None, f"{p}:keepSentMessagesUnread"))
-    kb = kb.add(B("💰 Порог автовывода", None, "withdraw_threshold"))
-    kb = kb.add(B("🏦 Способ автовывода", None, "withdraw_methods"))
-    kb = kb.add(B("🕒 Автоподнятие", None, "bump_settings"))
-    kb = kb.add(B("✅ Режим подтверждения", None, "phrase_settings"))
-    kb = kb.add(B(_("gl_back"), None, CBT.MAIN))
+             B("❔", None, f"{CBT.OLD_MOD_HELP}")) \
+        .add(B(_("gs_keep_sent_messages_unread", l('keepSentMessagesUnread')), None, f"{p}:keepSentMessagesUnread")) \
+        .add(B(_("gl_back"), None, CBT.MAIN))
     return kb
+
+
+def auto_withdrawal_settings(c: Cardinal) -> K:
+    """
+    Генерирует клавиатуру раздела настроек авто-вывода (CBT.CATEGORY:aw).
+    """
+    p = f"{CBT.SWITCH}:Playerok"
+    section = c.MAIN_CFG.get("Playerok", {})
+    enabled = (section.get("autoWithdrawal", "0") == "1") if isinstance(section, dict) else section.getboolean("autoWithdrawal")
+    lamp = "🟢" if enabled else "🔴"
+    return K() \
+        .add(B(_("gs_autowithdrawal", lamp), None, f"{p}:autoWithdrawal")) \
+        .row(B("💰 Порог вывода", None, "withdraw_threshold"),
+             B("🏦 Способ вывода", None, "withdraw_methods")) \
+        .add(B(_("gl_back"), None, CBT.MAIN))
 
 
 def new_message_view_settings(c: Cardinal) -> K:

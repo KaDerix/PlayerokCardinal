@@ -1717,7 +1717,13 @@ class Account:
         }
 
         r = self.request("post", f"{self.base_url}/graphql", headers, payload).json()
-        return item(r["data"]["increaseItemPriorityStatus"])
+        if r.get("errors"):
+            msg = r["errors"][0].get("message") if isinstance(r["errors"][0], dict) else str(r["errors"][0])
+            raise ValueError(msg or str(r["errors"]))
+        data = (r.get("data") or {}).get("increaseItemPriorityStatus")
+        if not data:
+            raise ValueError(f"increaseItemPriorityStatus пустой ответ: {r}")
+        return item(data)
 
     def get_transaction_providers(
         self, 

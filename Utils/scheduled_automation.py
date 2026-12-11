@@ -4,12 +4,19 @@ from datetime import datetime, timezone
 import logging
 import math
 import os
+import re
 import tempfile
 import json
 import html
 import time
 
 from PlayerokAPI.enums import ItemDealDirections, ItemDealStatuses, ItemStatuses, PriorityTypes
+from PlayerokAPI.exceptions import (
+    BotCheckDetectedException,
+    RequestFailedError,
+    RequestPlayerokError,
+    UnauthorizedError,
+)
 import Utils.cardinal_tools as ct
 
 logger = logging.getLogger("POC.scheduled")
@@ -78,9 +85,22 @@ def _timestamp(value):
     return date.astimezone(timezone.utc)
 
 
+def _normalize_phrase(value: str) -> str:
+    cleaned = str(value or "").replace("\ufe0f", "").replace("\u200d", "")
+    return re.sub(r"\s+", " ", cleaned).strip().casefold()
+
+
+def _is_definite_rejection(exc: Exception) -> bool:
+    if isinstance(exc, (RequestPlayerokError, UnauthorizedError, BotCheckDetectedException, ValueError)):
+        return True
+    if isinstance(exc, RequestFailedError) and 400 <= getattr(exc, "status_code", 0) < 500:
+        return True
+    return False
+
+
 def confirm_once(c):
     cfg = c.auto_complete_cfg or {}
-    phrase = str(cfg.get("phrase") or "").strip().casefold()
+    phrase = _normalize_phrase(cfg.get("phrase") or "")
     if not c.autocomplete_enabled or cfg.get("mode") != "phrase" or not phrase:
         return
     deals = list(_pages(lambda cursor: c.account.get_deals(statuses=[ItemDealStatuses.PAID, ItemDealStatuses.PENDING],
@@ -93,7 +113,16 @@ def confirm_once(c):
     state = _read(CONFIRM_STATE, {})
     for chat_id, chat_deals in by_chat.items():
         messages = list(_pages(lambda cursor: c.account.get_chat_messages(chat_id, count=24, after_cursor=cursor), "messages"))
+        # Сортируем сделки по дате создания (свежие первыми), чтобы ручное сообщение без linked
+        # без неоднозначности сопоставлялось с самой свежей активной сделкой до момента отправки сообщения.
+        dated_deals = []
         for deal in chat_deals:
+            try:
+                dated_deals.append((_timestamp(deal.created_at), deal))
+            except (TypeError, ValueError):
+                continue
+        dated_deals.sort(key=lambda pair: pair[0], reverse=True)
+        for created, deal in dated_deals:
             deal_id = str(deal.id)
             if state.get(deal_id):
                 continue
@@ -101,25 +130,29 @@ def confirm_once(c):
             name = getattr(item, "name", None) or ""
             if (name and not ct.item_matches_filter(name, cfg)) or (not name and not cfg.get("all", True)):
                 continue
-            try:
-                created = _timestamp(deal.created_at)
-            except (TypeError, ValueError):
-                continue
             matched = False
             for message in messages:
                 author = getattr(message, "user", None)
                 if not author or str(getattr(author, "id", "")) != str(c.account.id) or getattr(message, "deleted_at", None):
                     continue
-                if phrase not in str(getattr(message, "text", "") or "").casefold():
+                if phrase not in _normalize_phrase(getattr(message, "text", "") or ""):
                     continue
                 try:
-                    if _timestamp(message.created_at) < created:
+                    msg_time = _timestamp(message.created_at)
+                    if msg_time < created:
                         continue
                 except (TypeError, ValueError):
                     continue
                 linked = getattr(getattr(message, "deal", None), "id", None)
-                if (linked and str(linked) != deal_id) or (not linked and len(chat_deals) != 1):
-                    continue
+                if linked:
+                    if str(linked) != deal_id:
+                        continue
+                else:
+                    # Если сообщение без привязки к сделке — выбираем самую свежую активную сделку,
+                    # созданную до этого сообщения (dated_deals уже отсортированы по убыванию created).
+                    eligible = [str(d.id) for c_ts, d in dated_deals if c_ts <= msg_time]
+                    if not eligible or eligible[0] != deal_id:
+                        continue
                 matched = True
                 break
             if not matched:
@@ -128,18 +161,21 @@ def confirm_once(c):
             if not current or current.direction != ItemDealDirections.OUT or current.status not in (ItemDealStatuses.PAID, ItemDealStatuses.PENDING):
                 continue
             latest = c.auto_complete_cfg or {}
-            if not c.autocomplete_enabled or latest.get("mode") != "phrase" or str(latest.get("phrase") or "").strip().casefold() != phrase:
+            if not c.autocomplete_enabled or latest.get("mode") != "phrase" or _normalize_phrase(latest.get("phrase") or "") != phrase:
                 return
             state[deal_id] = "attempted"
             _write(CONFIRM_STATE, state)
             try:
                 result = c.account.update_deal(deal_id, ItemDealStatuses.SENT)
                 if not result or str(getattr(result, "id", "")) != deal_id or getattr(result, "status", None) != ItemDealStatuses.SENT:
-                    raise ValueError("Playerok не подтвердил состояние сделки")
+                    raise RuntimeError("Playerok не подтвердил состояние сделки")
                 logger.info("Сделка %s отмечена отправленной по фразе", deal_id)
-            except Exception:
-                logger.exception("Результат подтверждения сделки %s неизвестен; требуется проверка", deal_id)
-                _notify_uncertain(c, f"⚠️ Результат автоподтверждения сделки <code>{html.escape(deal_id)}</code> неизвестен. Проверьте её на Playerok; повтор остановлен.")
+            except Exception as exc:
+                if _is_definite_rejection(exc):
+                    logger.warning("Автоподтверждение сделки %s отклонено Playerok: %s", deal_id, exc)
+                else:
+                    logger.exception("Результат подтверждения сделки %s неизвестен; требуется проверка", deal_id)
+                    _notify_uncertain(c, f"⚠️ Результат автоподтверждения сделки <code>{html.escape(deal_id)}</code> неизвестен. Проверьте её на Playerok; повтор остановлен.")
 
 
 def confirm_loop(c):
@@ -176,6 +212,8 @@ def bump_once(c, now=None):
     state["last_run"] = now.isoformat()
     _write(BUMP_STATE, state)
     items = list(_pages(lambda cursor: c.account.get_my_items(statuses=[ItemStatuses.APPROVED], count=24, after_cursor=cursor), "items"))
+    rejected_errors = []
+    uncertain_ids = []
     for item in items:
         current_cfg = _read(BUMP_CONFIG, DEFAULT_BUMP)
         if not current_cfg.get("enabled"):
@@ -212,13 +250,45 @@ def bump_once(c, now=None):
         try:
             result = c.account.increase_item_priority_status(str(item.id), str(tier.id))
             if not result or str(getattr(result, "id", "")) != item_id:
-                raise ValueError("Playerok не подтвердил поднятие товара")
+                raise RuntimeError("Playerok не подтвердил поднятие товара")
             state["uncertain"].remove(item_id)
             _write(BUMP_STATE, state)
             logger.info("Поднят товар %s, стоимость %s ₽", item.id, price)
-        except Exception:
-            logger.exception("Результат поднятия товара %s неизвестен; резерв расходов сохранён", item.id)
-            _notify_uncertain(c, f"⚠️ Результат автоподнятия товара <code>{html.escape(item_id)}</code> неизвестен. Проверьте его на Playerok; повтор остановлен.")
+        except Exception as exc:
+            if _is_definite_rejection(exc):
+                # Playerok явно отклонил запрос (недостаточно средств, кулдаун и т.д.) —
+                # откатываем резерв и НЕ блокируем лот навсегда.
+                state["spent"] = max(0.0, float(state.get("spent", 0)) - price)
+                if item_id in state.get("uncertain", []):
+                    state["uncertain"].remove(item_id)
+                _write(BUMP_STATE, state)
+                reason = str(exc).strip() or type(exc).__name__
+                logger.warning("Автоподнятие товара %s отклонено Playerok: %s", item_id, reason)
+                rejected_errors.append(reason)
+                low = reason.lower()
+                if isinstance(exc, (UnauthorizedError, BotCheckDetectedException)) or any(
+                    k in low for k in ("недостаточно", "баланс", "balance", "funds", "money")
+                ):
+                    break
+            else:
+                logger.exception("Результат поднятия товара %s неизвестен; резерв расходов сохранён", item.id)
+                uncertain_ids.append(item_id)
+
+    if uncertain_ids:
+        sample = ", ".join(f"<code>{html.escape(i)}</code>" for i in uncertain_ids[:5])
+        extra = f" и ещё {len(uncertain_ids) - 5}" if len(uncertain_ids) > 5 else ""
+        _notify_uncertain(
+            c,
+            f"⚠️ Результат автоподнятия неизвестен для {len(uncertain_ids)} лот(ов): {sample}{extra}. "
+            "Проверьте их на Playerok; повтор для них остановлен.",
+        )
+    elif rejected_errors:
+        unique_reasons = list(dict.fromkeys(rejected_errors))
+        reason_text = html.escape("; ".join(unique_reasons[:2]))
+        _notify_uncertain(
+            c,
+            f"⚠️ Автоподнятие отклонено Playerok ({len(rejected_errors)} лот(ов)): {reason_text}",
+        )
 
 
 def bump_loop(c):

@@ -286,7 +286,8 @@ def init_uploader(cardinal: Cardinal):
             with tempfile.NamedTemporaryFile(delete=False, suffix=ext) as tmp:
                 tmp.write(raw)
                 tmp_path = tmp.name
-            result = cardinal.send_message(chat_id, "", username, watermark=False, photo_paths=[tmp_path])
+            caption = (m.caption or "").strip()
+            result = cardinal.send_message(chat_id, caption, username, watermark=False, photo_paths=[tmp_path])
             if not result:
                 raise Exception("Не удалось отправить изображение")
             tg.bot.reply_to(m, f'✅ Изображение отправлено в переписку '

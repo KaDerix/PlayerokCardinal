@@ -21,6 +21,7 @@ def SETTINGS_SECTIONS() -> K:
         .add(B(_("mm_notifications"), callback_data=f"{CBT.CATEGORY}:tg")) \
         .add(B(_("mm_autoresponse"), callback_data=f"{CBT.CATEGORY}:ar")) \
         .add(B(_("mm_autodelivery"), callback_data=f"{CBT.CATEGORY}:ad")) \
+        .add(B("💸 Авто-вывод", callback_data=f"{CBT.CATEGORY}:aw")) \
         .add(B(_("mm_plugins"), callback_data=f"{CBT.PLUGINS_LIST}:0")) \
         .add(B(_("mm_templates"), callback_data=f"{CBT.TMPLT_LIST}:0")) \
         .add(B(_("gl_next"), callback_data=CBT.MAIN2))

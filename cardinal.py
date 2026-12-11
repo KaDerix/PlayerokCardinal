@@ -530,10 +530,35 @@ class Cardinal(object):
             with open(path, "w", encoding="utf-8") as f:
                 config.write(f)
 
+    @staticmethod
+    def _split_message_chunks(text: str, limit: int = 1000) -> list[str]:
+        """Разбивает длинный текст на части до limit символов по переносам/пробелам."""
+        text = text.strip()
+        if not text:
+            return []
+        if len(text) <= limit:
+            return [text]
+        chunks: list[str] = []
+        rest = text
+        while len(rest) > limit:
+            cut = rest.rfind("\n", 0, limit + 1)
+            if cut <= 0:
+                cut = rest.rfind(" ", 0, limit + 1)
+            if cut <= 0:
+                cut = limit
+            part = rest[:cut].strip()
+            if part:
+                chunks.append(part)
+            rest = rest[cut:].lstrip()
+        if rest:
+            chunks.append(rest)
+        return chunks
+
     def send_message(self, chat_id: str | int, text: str, chat_name: str = "", watermark: bool = True,
                      photo_paths: list[str] | None = None):
         """
         Отправляет сообщение (и/или фото) в чат Playerok.
+        Длинный текст автоматически разбивается на части под лимит Playerok.
         """
         try:
             chat_id_str = str(chat_id)
@@ -553,21 +578,37 @@ class Cardinal(object):
                 logger.error(f"Файл фото не найден: {photo_path}")
                 return False
 
-            if photo_paths:
-                self.account.send_message(
-                    chat_id_str,
-                    text=text or None,
-                    photo_file_paths=list(photo_paths),
-                    mark_chat_as_read=mark_chat_as_read,
-                )
-                return True
-
             if watermark and self.MAIN_CFG.get("Other", {}).get("watermark") and text:
                 watermark_text = self.MAIN_CFG.get("Other", {}).get("watermark", "")
                 if watermark_text:
                     text = f"{watermark_text}\n{text}"
 
-            self.account.send_message(chat_id_str, text, mark_chat_as_read=mark_chat_as_read)
+            chunks = self._split_message_chunks(text or "", limit=1000)
+
+            if photo_paths:
+                first_text = chunks[0] if chunks else None
+                self.account.send_message(
+                    chat_id_str,
+                    text=first_text,
+                    photo_file_paths=list(photo_paths),
+                    mark_chat_as_read=mark_chat_as_read,
+                )
+                for chunk in chunks[1:]:
+                    time.sleep(0.3)
+                    self.account.send_message(chat_id_str, chunk, mark_chat_as_read=False)
+                return True
+
+            if not chunks:
+                return False
+
+            for idx, chunk in enumerate(chunks):
+                if idx > 0:
+                    time.sleep(0.3)
+                self.account.send_message(
+                    chat_id_str,
+                    chunk,
+                    mark_chat_as_read=(mark_chat_as_read if idx == 0 else False),
+                )
             return True
         except Exception as e:
             logger.error(f"Ошибка при отправке сообщения: {e}")
