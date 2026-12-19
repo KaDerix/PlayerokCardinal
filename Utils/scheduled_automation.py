@@ -15,9 +15,11 @@ from PlayerokAPI.exceptions import (
     BotCheckDetectedException,
     RequestFailedError,
     RequestPlayerokError,
+    RequestSendingError,
     UnauthorizedError,
 )
 import Utils.cardinal_tools as ct
+from Utils import auto_restore_exclusions as excl
 
 logger = logging.getLogger("POC.scheduled")
 BUMP_CONFIG = "configs/auto_bump.json"
@@ -182,9 +184,33 @@ def confirm_loop(c):
     while True:
         try:
             confirm_once(c)
+        except RequestSendingError as exc:
+            logger.warning("Проверка фразы подтверждения: сетевой таймаут/ошибка (%s)", exc)
         except Exception:
             logger.exception("Ошибка проверки фразы подтверждения")
         time.sleep(30)
+
+
+def _is_rate_limit(exc: Exception) -> bool:
+    low = str(exc or "").lower()
+    return any(k in low for k in ("слишком много", "too many", "rate limit", "повторить", "позже"))
+
+
+def _item_freshest_ts(item, item_bumped_at: str | None):
+    candidates = []
+    if item_bumped_at:
+        try:
+            candidates.append(_timestamp(item_bumped_at))
+        except (TypeError, ValueError):
+            pass
+    for attr in ("approval_date", "updated_at", "created_at"):
+        val = getattr(item, attr, None)
+        if val:
+            try:
+                candidates.append(_timestamp(val))
+            except (TypeError, ValueError):
+                pass
+    return max(candidates) if candidates else None
 
 
 def bump_once(c, now=None):
@@ -204,16 +230,22 @@ def bump_once(c, now=None):
         raise ValueError("Invalid bump settings")
     state = _read(BUMP_STATE, {})
     last = state.get("last_run")
-    if last and (now - _timestamp(last)).total_seconds() < minutes * 60:
+    if last and (now - _timestamp(last)).total_seconds() < 60:
         return
     today = now.date().isoformat()
     if state.get("date") != today:
         state["date"], state["spent"] = today, 0
+    item_bumped_at = state.setdefault("item_bumped_at", {})
+    if not isinstance(item_bumped_at, dict):
+        item_bumped_at = {}
+        state["item_bumped_at"] = item_bumped_at
     state["last_run"] = now.isoformat()
     _write(BUMP_STATE, state)
+    bump_excl = excl.load_exclusions(excl.BUMP_CONFIG_PATH)
     items = list(_pages(lambda cursor: c.account.get_my_items(statuses=[ItemStatuses.APPROVED], count=24, after_cursor=cursor), "items"))
     rejected_errors = []
     uncertain_ids = []
+    bumped_in_pass = 0
     for item in items:
         current_cfg = _read(BUMP_CONFIG, DEFAULT_BUMP)
         if not current_cfg.get("enabled"):
@@ -227,7 +259,12 @@ def bump_once(c, now=None):
         item_id = str(item.id)
         if item_id in state.get("uncertain", []):
             continue
+        if excl.is_lot_excluded(item_id, bump_excl) or excl.is_category_excluded(item, bump_excl):
+            continue
         if getattr(item, "priority", None) != PriorityTypes.PREMIUM:
+            continue
+        freshest = _item_freshest_ts(item, item_bumped_at.get(item_id))
+        if freshest is not None and (now - freshest).total_seconds() < minutes * 60:
             continue
         try:
             item_price = float(getattr(item, "price", 0) or 0)
@@ -244,15 +281,30 @@ def bump_once(c, now=None):
         price = float(tier.price)
         if not math.isfinite(price) or price < 0 or price > max_price or state["spent"] + price > daily_limit:
             continue
+        if bumped_in_pass > 0:
+            time.sleep(6)
         state["spent"] += price
         state.setdefault("uncertain", []).append(item_id)
         _write(BUMP_STATE, state)
         try:
-            result = c.account.increase_item_priority_status(str(item.id), str(tier.id))
+            result = None
+            for rl_attempt in range(3):
+                try:
+                    result = c.account.increase_item_priority_status(str(item.id), str(tier.id))
+                    break
+                except Exception as rl_exc:
+                    if _is_definite_rejection(rl_exc) and _is_rate_limit(rl_exc) and rl_attempt < 2:
+                        wait_s = 15 * (rl_attempt + 1)
+                        logger.warning("Rate limit при автоподнятии %s, жду %sс...", item_id, wait_s)
+                        time.sleep(wait_s)
+                        continue
+                    raise
             if not result or str(getattr(result, "id", "")) != item_id:
                 raise RuntimeError("Playerok не подтвердил поднятие товара")
             state["uncertain"].remove(item_id)
+            item_bumped_at[item_id] = datetime.now().astimezone().isoformat()
             _write(BUMP_STATE, state)
+            bumped_in_pass += 1
             logger.info("Поднят товар %s, стоимость %s ₽", item.id, price)
         except Exception as exc:
             if _is_definite_rejection(exc):
@@ -266,7 +318,7 @@ def bump_once(c, now=None):
                 logger.warning("Автоподнятие товара %s отклонено Playerok: %s", item_id, reason)
                 rejected_errors.append(reason)
                 low = reason.lower()
-                if isinstance(exc, (UnauthorizedError, BotCheckDetectedException)) or any(
+                if isinstance(exc, (UnauthorizedError, BotCheckDetectedException)) or _is_rate_limit(exc) or any(
                     k in low for k in ("недостаточно", "баланс", "balance", "funds", "money")
                 ):
                     break

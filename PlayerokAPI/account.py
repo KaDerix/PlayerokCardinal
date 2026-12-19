@@ -97,6 +97,12 @@ class Account:
                 "token": self.token,
                 "__ddg5_": self.ddg5
             }
+        else:
+            self.cookies = dict(self.cookies)
+            if self.token:
+                self.cookies["token"] = self.token
+            if self.ddg5 and "__ddg5_" not in self.cookies:
+                self.cookies["__ddg5_"] = self.ddg5
 
         self.user_agent = user_agent or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
         """Юзер-агент браузера."""
@@ -196,6 +202,8 @@ class Account:
         :return: Ответа запроса requests.
         :rtype: `requests.Response`
         """
+        if self.token:
+            self.cookies["token"] = self.token
         try: x_gql_op = payload.get("operationName", "viewer")
         except Exception: x_gql_op = "viewer"
         _headers = {

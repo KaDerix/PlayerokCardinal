@@ -68,26 +68,40 @@ def _pick_status(c: "Cardinal", item_id: str, price, prefer_premium: bool = Fals
     return free_id, False
 
 
-def find_sold_item_by_name(c: "Cardinal", name: str, priority=None, retries: int = 3, delay: float = 4.0):
+def _norm_name(value: str) -> str:
+    return " ".join((value or "").split()).casefold()
+
+
+def find_sold_item_by_name(c: "Cardinal", name: str, priority=None, retries: int = 3, delay: float = 4.0, max_pages: int = 4):
     from PlayerokAPI.enums import ItemStatuses
 
     name = (name or "").strip()
     if not name:
         return None
+    target_norm = _norm_name(name)
 
     last_err = None
     for attempt in range(1, retries + 1):
         try:
-            page = c.account.get_my_items(statuses=[ItemStatuses.SOLD], count=24)
-            items = list(getattr(page, "items", None) or [])
-            info = getattr(page, "page_info", None)
-            if info and getattr(info, "has_next_page", False) and getattr(info, "end_cursor", None):
-                page2 = c.account.get_my_items(
-                    statuses=[ItemStatuses.SOLD], count=24, after_cursor=info.end_cursor
-                )
-                items.extend(getattr(page2, "items", None) or [])
+            items = []
+            cursor = None
+            for page_idx in range(max_pages):
+                page = c.account.get_my_items(statuses=[ItemStatuses.SOLD], count=24, after_cursor=cursor)
+                batch = list(getattr(page, "items", None) or [])
+                items.extend(batch)
+                exact = [it for it in items if (getattr(it, "name", None) or "").strip() == name]
+                if exact:
+                    break
+                info = getattr(page, "page_info", None)
+                if not info or not getattr(info, "has_next_page", False) or not getattr(info, "end_cursor", None):
+                    break
+                cursor = info.end_cursor
+                if page_idx + 1 < max_pages:
+                    time.sleep(0.35)
 
             same_name = [it for it in items if (getattr(it, "name", None) or "").strip() == name]
+            if not same_name:
+                same_name = [it for it in items if _norm_name(getattr(it, "name", None) or "") == target_norm]
             if not same_name:
                 raise LookupError("not in SOLD yet")
 
@@ -216,21 +230,8 @@ def _notify(c: "Cardinal", text: str) -> None:
 def _publish(c: "Cardinal", item_id: str, price, is_premium: bool = False):
     status_id, used_prem = _pick_status(c, item_id, price, prefer_premium=is_premium)
     time.sleep(1)
-    try:
-        new_item = c.account.publish_item(item_id, status_id)
-        return new_item, used_prem
-    except Exception as e:
-        if not used_prem:
-            status_id2, used2 = _pick_status(c, item_id, price, prefer_premium=True)
-            if used2 and status_id2 != status_id:
-                logger.warning(
-                    "«%s» — free publish не вышел, пробую premium: %s",
-                    item_id, e,
-                )
-                time.sleep(1)
-                new_item = c.account.publish_item(item_id, status_id2)
-                return new_item, True
-        raise e
+    new_item = c.account.publish_item(item_id, status_id)
+    return new_item, used_prem
 
 
 def restore_after_sale(
@@ -254,16 +255,18 @@ def restore_after_sale(
         sold = find_sold_item_by_name(c, item_name, priority=None, retries=2, delay=3.0)
 
     target_id = str(getattr(sold, "id", None) or item_id)
-    full = _get_full_item(c, target_id)
+    full = _get_full_item(c, target_id) if target_id else None
     if full is None and sold is not None and getattr(sold, "id", None) and str(sold.id) != target_id:
         full = _get_full_item(c, str(sold.id))
-    if full is None and deal_item is not None and isinstance(deal_item, MyItem):
+    if full is None and item_id and str(item_id) != target_id:
+        full = _get_full_item(c, str(item_id))
+    if full is None and deal_item is not None and getattr(deal_item, "id", None):
         full = deal_item
     if full is None:
         full = sold
 
     if full is None:
-        logger.error("❌ Restore «%s»: не нашли карточку в SOLD", name_frmtd)
+        logger.error("❌ Restore «%s»: не нашли карточку в SOLD (id=%s)", name_frmtd, item_id or "—")
         return False
 
     try:

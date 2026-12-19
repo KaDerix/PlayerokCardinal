@@ -213,7 +213,7 @@ def _request_withdrawal_once(c: "Cardinal") -> bool:
         if isinstance(balance, bool) or not isinstance(balance, (int, float)) or not math.isfinite(balance):
             raise ValueError("Не удалось получить актуальный доступный баланс")
         if balance <= 500:
-            logger.info(f"Автовывод: баланс {balance}₽ слишком мал (мин. 500₽)")
+            logger.debug(f"Автовывод: баланс {balance}₽ слишком мал (мин. 500₽)")
             return False
         if balance < threshold:
             return False

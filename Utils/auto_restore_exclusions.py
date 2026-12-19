@@ -12,11 +12,15 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from typing import Any
 
 logger = logging.getLogger("POC.auto_restore_exclusions")
 
 CONFIG_PATH = os.path.join("configs", "auto_restore_exclusions.json")
+BUMP_CONFIG_PATH = os.path.join("configs", "auto_bump_exclusions.json")
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_PRODUCT_URL_RE = re.compile(r"(?:https?://)?(?:www\.)?playerok\.com/products/([^/?#\s]+)", re.IGNORECASE)
 
 
 def _norm(value: Any) -> str:
@@ -147,3 +151,34 @@ def exclusion_reason_for_item(item, exclusions: dict[str, list[str]] | None = No
     if hit:
         return f"категория в исключениях ({hit})"
     return None
+
+
+def resolve_lot_identifier(raw_input: str, cardinal=None) -> tuple[str, str | None]:
+    """Принимает UUID или ссылку playerok.com/products/<slug> и возвращает (item_id, name_or_None)."""
+    text = str(raw_input or "").strip()
+    if not text:
+        return "", None
+    if _UUID_RE.match(text):
+        return text, None
+    m = _PRODUCT_URL_RE.search(text)
+    if not m:
+        return text, None
+    slug = m.group(1).strip().rstrip("/")
+    if not slug:
+        return text, None
+    if cardinal is not None:
+        tg_prof = getattr(cardinal, "tg_profile", None)
+        if tg_prof is not None:
+            for lot in tg_prof.get_common_lots() or []:
+                lot_slug = str(getattr(lot, "slug", "") or "").strip()
+                if lot_slug and lot_slug.lower() == slug.lower():
+                    return str(lot.id), getattr(lot, "name", None)
+        acc = getattr(cardinal, "account", None)
+        if acc is not None:
+            try:
+                item = acc.get_item(slug=slug)
+                if item and getattr(item, "id", None):
+                    return str(item.id), getattr(item, "name", None)
+            except Exception as exc:
+                logger.debug("resolve_lot_identifier(%s): %s", slug, exc)
+    return slug, None

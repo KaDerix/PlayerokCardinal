@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from cardinal import Cardinal
 
 from telebot.types import InlineKeyboardMarkup as K, InlineKeyboardButton as B, Message, CallbackQuery
+from telebot.apihelper import ApiTelegramException
 from tg_bot.static_keyboards import CLEAR_STATE_BTN
 from tg_bot import CBT, utils
 from Utils import auto_restore_exclusions as excl
@@ -127,12 +128,17 @@ def init_auto_restore_cp(cardinal: Cardinal, *args):
 
     def add_lot_msg(m: Message):
         tg.clear_state(m.chat.id, m.from_user.id, True)
-        item_id = (m.text or "").strip()
+        raw_val = (m.text or "").strip()
+        item_id, lot_name = excl.resolve_lot_identifier(raw_val, cardinal)
+        if not item_id:
+            bot.reply_to(m, _("gl_error"), reply_markup=_lots_kb(0))
+            return
+        label = f"{lot_name} ({item_id})" if lot_name else item_id
         if excl.add_lot(item_id):
-            bot.reply_to(m, _("ar_excl_lot_added", utils.escape(item_id)), reply_markup=_lots_kb(0))
-            logger.info(f"@{m.from_user.username} исключил лот {item_id} из авто-восстановления")
+            bot.reply_to(m, _("ar_excl_lot_added", utils.escape(label)), reply_markup=_lots_kb(0))
+            logger.info(f"@{m.from_user.username} исключил лот {label} из авто-восстановления")
         else:
-            bot.reply_to(m, _("ar_excl_lot_exists", utils.escape(item_id)), reply_markup=_lots_kb(0))
+            bot.reply_to(m, _("ar_excl_lot_exists", utils.escape(label)), reply_markup=_lots_kb(0))
 
     def act_add_cat(c: CallbackQuery):
         msg = bot.send_message(c.message.chat.id, _("ar_excl_enter_cat"), reply_markup=CLEAR_STATE_BTN())
@@ -186,15 +192,23 @@ def init_auto_restore_cp(cardinal: Cardinal, *args):
         offset = int(c.data.split(":")[1]) if ":" in c.data else 0
         if not getattr(cardinal, "tg_profile", None) or not cardinal.tg_profile.get_common_lots():
             cardinal.update_lots_and_categories()
-        bot.edit_message_text(_("ar_excl_pick_title"), c.message.chat.id, c.message.id,
-                              reply_markup=_pick_lots_kb(cardinal, offset))
+        try:
+            bot.edit_message_text(_("ar_excl_pick_title"), c.message.chat.id, c.message.id,
+                                  reply_markup=_pick_lots_kb(cardinal, offset))
+        except ApiTelegramException as exc:
+            if "message is not modified" not in str(exc).lower():
+                raise
         bot.answer_callback_query(c.id)
 
     def refresh_pick(c: CallbackQuery):
         offset = int(c.data.split(":")[1]) if ":" in c.data else 0
         cardinal.update_lots_and_categories()
-        bot.edit_message_text(_("ar_excl_pick_title"), c.message.chat.id, c.message.id,
-                              reply_markup=_pick_lots_kb(cardinal, offset))
+        try:
+            bot.edit_message_text(_("ar_excl_pick_title"), c.message.chat.id, c.message.id,
+                                  reply_markup=_pick_lots_kb(cardinal, offset))
+        except ApiTelegramException as exc:
+            if "message is not modified" not in str(exc).lower():
+                raise
         bot.answer_callback_query(c.id, _("gl_refresh"))
 
     def toggle_pick(c: CallbackQuery):

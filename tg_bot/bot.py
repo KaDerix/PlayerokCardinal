@@ -408,10 +408,12 @@ class TGBot:
             return
         self.bot.delete_message(m.chat.id, m.id)
         acc = self.cardinal.account
+        new_cookies = dict(acc.cookies or {})
+        new_cookies["token"] = token
         new_account = Account(
             token,
             ddg5=acc.ddg5,
-            cookies=dict(acc.cookies),
+            cookies=new_cookies,
             user_agent=acc.user_agent,
             proxy=self.cardinal.proxy
         )
@@ -428,6 +430,10 @@ class TGBot:
             one_acc = True
             self.cardinal.account.token = token
             self.cardinal.account.cookies["token"] = token
+            try:
+                self.cardinal.account._refresh_clients()
+            except Exception:
+                pass
             try:
                 self.cardinal.account.get()
                 self.cardinal.balance = self.cardinal.get_balance()
@@ -1366,7 +1372,7 @@ class TGBot:
             mode = "по фразе" if cfg.get("mode") == "phrase" else "текущий"
             text = (f"Режим: {mode}. Для режима по фразе отправьте текст фразы. "
                     "Для возврата к текущему режиму отправьте /default. "
-                    "Фраза ищется только в сообщениях продавца после создания сделки. "
+                    "Фраза ищется как подстрока в любом месте вашего сообщения после создания сделки (не обязательно в конце). "
                     "Включите автоподтверждение в основных настройках.")
             state = "phrase_settings_input"
         else:
@@ -1391,8 +1397,10 @@ class TGBot:
         cfg = self.cardinal.auto_complete_cfg
         if value == "/default":
             cfg["mode"] = "immediate"
+            logger.info(f"@{message.from_user.username} сбросил режим подтверждения на immediate (/default)")
         else:
             cfg["mode"], cfg["phrase"] = "phrase", value
+            logger.info(f"@{message.from_user.username} установил фразу подтверждения (длина {len(value)} симв.)")
         cardinal_tools.save_json_config("configs/auto_complete.json", cfg)
         self.clear_state(message.chat.id, message.from_user.id, True)
         self.bot.reply_to(message, "Режим подтверждения сохранён.")

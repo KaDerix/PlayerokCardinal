@@ -1,10 +1,43 @@
 import configparser
 from configparser import ConfigParser, SectionProxy
 import codecs
+import io
 import logging
 import os
+import shutil
+import tempfile
+import threading
 
 logger = logging.getLogger("POC.config_loader")
+_CONFIG_LOCK = threading.RLock()
+
+
+def atomic_write_config(config: ConfigParser, config_path: str) -> None:
+    """Потокобезопасно и атомарно сохраняет ConfigParser в файл с .bak-копией."""
+    buf = io.StringIO()
+    config.write(buf)
+    content = buf.getvalue()
+    directory = os.path.dirname(config_path) or "."
+    os.makedirs(directory, exist_ok=True)
+    with _CONFIG_LOCK:
+        if os.path.exists(config_path) and os.path.getsize(config_path) > 0:
+            try:
+                shutil.copy2(config_path, f"{config_path}.bak")
+            except Exception as exc:
+                logger.debug("Не удалось обновить .bak для %s: %s", config_path, exc)
+        fd, temp_path = tempfile.mkstemp(dir=directory, prefix=".cfg_", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_path, config_path)
+        finally:
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
 
 from Utils.exceptions import (ParamNotFoundError, EmptyValueError, ValueNotValidError, SectionNotFoundError,
                               ConfigParseError, ProductsFileNotFoundError, NoProductVarError,
@@ -35,7 +68,7 @@ def create_config_obj(config_path: str) -> ConfigParser:
     config.read_file(codecs.open(config_path, "r", "utf8"))
     return config
 
-def load_main_config(config_path: str):
+def _parse_main_config_file(config_path: str):
     config = create_config_obj(config_path)
     values = {
         "Playerok": {
@@ -77,6 +110,7 @@ def load_main_config(config_path: str):
     }
 
     result = {}
+    dirty = False
     for section_name in values:
         if section_name not in config.sections():
             raise ConfigParseError(config_path, section_name, SectionNotFoundError())
@@ -85,38 +119,31 @@ def load_main_config(config_path: str):
 
         for key in values[section_name]:
             valid_values = values[section_name][key]
-            
+
             if section_name == "Playerok" and key == "oldMsgGetMode" and key not in section:
                 config.set("Playerok", "oldMsgGetMode", "0")
-                with open(config_path, "w", encoding="utf-8") as f:
-                    config.write(f)
+                dirty = True
             elif section_name == "Playerok" and key == "keepSentMessagesUnread" and key not in section:
                 config.set("Playerok", "keepSentMessagesUnread", "0")
-                with open(config_path, "w", encoding="utf-8") as f:
-                    config.write(f)
+                dirty = True
             elif section_name == "Playerok" and key == "restorePriorityMode" and key not in section:
-                config.set("Playerok", "restorePriorityMode", "premium")
-                with open(config_path, "w", encoding="utf-8") as f:
-                    config.write(f)
+                config.set("Playerok", "restorePriorityMode", "free")
+                dirty = True
             elif section_name == "Playerok" and key in (
                 "multiDelivery", "autoDisable", "autoCompleteDeals", "autoWithdrawal"
             ) and key not in section:
                 config.set("Playerok", key, "0")
-                with open(config_path, "w", encoding="utf-8") as f:
-                    config.write(f)
+                dirty = True
             elif section_name == "Other" and key == "language" and key not in section:
                 config.set("Other", "language", "ru")
-                with open(config_path, "w", encoding="utf-8") as f:
-                    config.write(f)
+                dirty = True
             elif section_name == "Telegram" and key == "proxy" and key not in section:
                 config.set("Telegram", "proxy", "")
-                with open(config_path, "w", encoding="utf-8") as f:
-                    config.write(f)
+                dirty = True
             elif section_name == "Playerok" and key in ("ddg5", "cookies") and key not in section:
                 config.set("Playerok", key, "")
-                with open(config_path, "w", encoding="utf-8") as f:
-                    config.write(f)
-            
+                dirty = True
+
             try:
                 if valid_values == "any":
                     result[section_name][key] = check_param(key, section, None)
@@ -126,6 +153,9 @@ def load_main_config(config_path: str):
                     result[section_name][key] = check_param(key, section, valid_values)
             except (ParamNotFoundError, EmptyValueError, ValueNotValidError) as e:
                 raise ConfigParseError(config_path, section_name, e)
+
+    if dirty:
+        atomic_write_config(config, config_path)
 
     for section_name, defaults in OPTIONAL_MAIN_SECTIONS.items():
         if section_name not in config.sections():
@@ -139,6 +169,23 @@ def load_main_config(config_path: str):
                 result[section_name][key] = default
 
     return result
+
+
+def load_main_config(config_path: str):
+    bak_path = f"{config_path}.bak"
+    try:
+        return _parse_main_config_file(config_path)
+    except Exception as primary_err:
+        if os.path.exists(bak_path) and os.path.getsize(bak_path) > 0:
+            try:
+                data = _parse_main_config_file(bak_path)
+                with _CONFIG_LOCK:
+                    shutil.copy2(bak_path, config_path)
+                logger.warning("Конфиг %s был повреждён (%s) и автоматически восстановлен из %s", config_path, primary_err, bak_path)
+                return data
+            except Exception:
+                pass
+        raise primary_err
 
 def load_auto_response_config(config_path: str):
     """

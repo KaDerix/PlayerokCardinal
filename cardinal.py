@@ -455,11 +455,12 @@ class Cardinal(object):
             try:
                 if self.telegram:
                     releases = updater.get_pending_releases(f"v{self.VERSION}")
-                    for release in releases or []:
-                        if release.name not in announced:
-                            text = f"🆕 Доступно обновление Playerok Cardinal: <b>{html.escape(release.name)}</b>\n\nДля установки откройте /update."
+                    if releases:
+                        latest = releases[-1]
+                        if latest.name not in announced:
+                            text = f"🆕 Доступно обновление Playerok Cardinal: <b>{html.escape(latest.name)}</b>\n\nДля установки откройте /update."
                             self.telegram.send_notification(text, notification_type=NotificationTypes.important_announcement)
-                            announced.add(release.name)
+                            announced.update(r.name for r in releases)
             except Exception:
                 logger.exception("Не удалось проверить обновления")
             time.sleep(3600)
@@ -515,8 +516,9 @@ class Cardinal(object):
     
     @staticmethod
     def save_config(config: dict | ConfigParser, path: str):
-        """Сохраняет конфиг в файл"""
+        """Потокобезопасно и атомарно сохраняет конфиг в файл"""
         import configparser
+        from Utils.config_loader import atomic_write_config
         if isinstance(config, dict):
             cfg = configparser.ConfigParser(delimiters=(":",), interpolation=None)
             cfg.optionxform = str
@@ -524,11 +526,9 @@ class Cardinal(object):
                 cfg.add_section(section_name)
                 for key, value in section_data.items():
                     cfg.set(section_name, key, str(value))
-            with open(path, "w", encoding="utf-8") as f:
-                cfg.write(f)
+            atomic_write_config(cfg, path)
         else:
-            with open(path, "w", encoding="utf-8") as f:
-                config.write(f)
+            atomic_write_config(config, path)
 
     @staticmethod
     def _split_message_chunks(text: str, limit: int = 1000) -> list[str]:
