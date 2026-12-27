@@ -126,7 +126,8 @@ class Cardinal(object):
         pk_cfg = self.MAIN_CFG["Playerok"]
         cookies = pk_cfg.get("cookies", "").strip()
         self.account = PlayerokAPI.Account(
-            token=pk_cfg["token"],
+            token=pk_cfg.get("token", "").strip(),
+            api_key=pk_cfg.get("api_key", "").strip(),
             ddg5=pk_cfg.get("ddg5", "").strip(),
             cookies=cookies if cookies else None,
             user_agent=pk_cfg["user_agent"],

@@ -66,19 +66,36 @@ class Account:
 
     def __init__(
             self, 
-        token: str = None, 
-        ddg5: str = "", 
-        cookies: str | dict[str, str] = None,
+            token: str = None, 
+            ddg5: str = "", 
+            cookies: str | dict[str, str] = None,
             user_agent: str = "", 
             proxy: str = None, 
             requests_timeout: int = 15,
+            api_key: str = "",
             **kwargs
         ):
-        if not any((token, cookies)):
-            raise TypeError("Должен быть указать один из обязательных аргументов: token или cookies")
+        raw_api_key = str(api_key or "").strip()
+        if raw_api_key.lower().startswith("bearer "):
+            raw_api_key = raw_api_key[7:].strip()
+        raw_token = str(token or "").strip()
+        if raw_token.lower().startswith("bearer "):
+            raw_token = raw_token[7:].strip()
+        if raw_token.startswith("plk_") and not raw_api_key:
+            raw_api_key = raw_token
+            raw_token = ""
 
-        self.token = token
+        if not any((raw_token, cookies, raw_api_key)):
+            raise TypeError("Должен быть указать один из обязательных аргументов: token, api_key или cookies")
+
+        self.api_key = raw_api_key
+        """Официальный API-ключ аккаунта (plk_...)."""
+
+        self.token = raw_token or None
         """Токен сессии аккаунта."""
+
+        self.auth_mode = "api_key" if self.api_key else "token"
+        """Режим авторизации: api_key или token."""
 
         self.ddg5 = ddg5
         """Cookie для обхода защиты DDoS-Guard."""
@@ -93,13 +110,16 @@ class Account:
             }
 
         if not self.cookies:
-            self.cookies = {
-                "token": self.token,
-                "__ddg5_": self.ddg5
-            }
+            if self.api_key:
+                self.cookies = {}
+            else:
+                self.cookies = {
+                    "token": self.token,
+                    "__ddg5_": self.ddg5
+                }
         else:
             self.cookies = dict(self.cookies)
-            if self.token:
+            if self.token and not self.api_key:
                 self.cookies["token"] = self.token
             if self.ddg5 and "__ddg5_" not in self.cookies:
                 self.cookies["__ddg5_"] = self.ddg5
@@ -116,7 +136,7 @@ class Account:
         self.__proxy_string = f"http://{self.proxy.replace('https://', '').replace('http://', '')}" if self.proxy else None
         """Строка прокси."""
 
-        self.base_url = "https://playerok.com"
+        self.base_url = "https://public-api.playerok.com/v2" if self.api_key else "https://playerok.com"
         """Базовый URL для всех запросов."""
 
         self.id: str | None = None
@@ -202,40 +222,60 @@ class Account:
         :return: Ответа запроса requests.
         :rtype: `requests.Response`
         """
-        if self.token:
+        if self.api_key:
+            self.auth_mode = "api_key"
+            self.base_url = "https://public-api.playerok.com/v2"
+            if url.startswith("https://playerok.com/"):
+                url = url.replace("https://playerok.com/", f"{self.base_url}/", 1)
+            elif url.startswith("https://public-api.playerok.com/") and not url.startswith("https://public-api.playerok.com/v2/"):
+                url = url.replace("https://public-api.playerok.com/", f"{self.base_url}/", 1)
+        elif self.token:
+            self.auth_mode = "token"
+            self.base_url = "https://playerok.com"
             self.cookies["token"] = self.token
         try: x_gql_op = payload.get("operationName", "viewer")
         except Exception: x_gql_op = "viewer"
-        _headers = {
-            "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-            "accept-language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
-            "access-control-allow-headers": "sentry-trace, baggage",
-            "apollo-require-preflight": "true",
-            "apollographql-client-name": "web",
-            "content-type": "application/json",
-            "cookie": "; ".join([f"{k}={v}" for k, v in self.cookies.items()]),
-            "priority": "u=1, i",
-            "origin": "https://playerok.com",
-            "referer": "https://playerok.com/",
-            "sec-ch-ua": '"Chromium";v="146", "Not-A.Brand";v="24", "Google Chrome";v="146"',
-            "sec-ch-ua-arch": '"x86"',
-            "sec-ch-ua-bitness": '"64"',
-            "sec-ch-ua-full-version": '"146.0.7680.180"',
-            "sec-ch-ua-full-version-list": '"Chromium";v="146.0.7680.180", "Not-A.Brand";v="24.0.0.0", "Google Chrome";v="146.0.7680.180"',
-            "sec-ch-ua-mobile": "?0",
-            "sec-ch-ua-model": '""',
-            "sec-ch-ua-platform": '"Windows"',
-            "sec-ch-ua-platform-version": '"19.0.0"',
-            "sec-fetch-dest": "empty",
-            "sec-fetch-mode": "cors",
-            "sec-fetch-site": "same-origin",
-            "user-agent": self.user_agent,
-            "x-gql-op": x_gql_op,
-            "x-gql-path": "/",
-            "x-timezone-offset": "-240",
-            "x-apollo-operation-name": x_gql_op
-        }
-        headers = {k: v for k, v in _headers.items() if k not in headers.keys()}
+        if self.api_key:
+            _headers = {
+                "accept": "application/json",
+                "accept-language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+                "authorization": f"Bearer {self.api_key}",
+                "content-type": "application/json",
+                "user-agent": self.user_agent,
+                "x-gql-op": x_gql_op,
+                "x-apollo-operation-name": x_gql_op
+            }
+        else:
+            _headers = {
+                "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+                "accept-language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+                "access-control-allow-headers": "sentry-trace, baggage",
+                "apollo-require-preflight": "true",
+                "apollographql-client-name": "web",
+                "content-type": "application/json",
+                "cookie": "; ".join([f"{k}={v}" for k, v in self.cookies.items()]),
+                "priority": "u=1, i",
+                "origin": "https://playerok.com",
+                "referer": "https://playerok.com/",
+                "sec-ch-ua": '"Chromium";v="146", "Not-A.Brand";v="24", "Google Chrome";v="146"',
+                "sec-ch-ua-arch": '"x86"',
+                "sec-ch-ua-bitness": '"64"',
+                "sec-ch-ua-full-version": '"146.0.7680.180"',
+                "sec-ch-ua-full-version-list": '"Chromium";v="146.0.7680.180", "Not-A.Brand";v="24.0.0.0", "Google Chrome";v="146.0.7680.180"',
+                "sec-ch-ua-mobile": "?0",
+                "sec-ch-ua-model": '""',
+                "sec-ch-ua-platform": '"Windows"',
+                "sec-ch-ua-platform-version": '"19.0.0"',
+                "sec-fetch-dest": "empty",
+                "sec-fetch-mode": "cors",
+                "sec-fetch-site": "same-origin",
+                "user-agent": self.user_agent,
+                "x-gql-op": x_gql_op,
+                "x-gql-path": "/",
+                "x-timezone-offset": "-240",
+                "x-apollo-operation-name": x_gql_op
+            }
+        headers = {k: v for k, v in _headers.items() if k not in {hk.lower(): hk for hk in headers.keys()}}
                 
         def make_req():
             err = ""
@@ -478,29 +518,47 @@ class Account:
         str_direction = direction.name if direction else None
         
         headers = {"accept": "*/*"}
-        payload = {
-            "operationName": "deals",
-            "variables": json.dumps({
-                "pagination": {
-                    "first": count, 
-                    "after": after_cursor
-                }, 
-                "filter": {
-                    "userId": self.id, 
-                    "direction": str_direction, 
-                    "status": str_statuses
-                }, 
-                "showForbiddenImage": True
-            }),
-            "extensions": json.dumps({
-                "persistedQuery": {
-                    "version": 1, 
-                    "sha256Hash": PERSISTED_QUERIES.get("deals")
+        if self.api_key:
+            payload = {
+                "operationName": "deals",
+                "query": QUERIES.get("deals"),
+                "variables": {
+                    "pagination": {
+                        "first": count,
+                        "after": after_cursor
+                    },
+                    "filter": {
+                        "userId": self.id,
+                        "direction": str_direction,
+                        "status": str_statuses
+                    },
+                    "showForbiddenImage": True
                 }
-            })
-        }
-        
-        r = self.request("get", f"{self.base_url}/graphql", headers, payload).json()
+            }
+            r = self.request("post", f"{self.base_url}/graphql", headers, payload).json()
+        else:
+            payload = {
+                "operationName": "deals",
+                "variables": json.dumps({
+                    "pagination": {
+                        "first": count,
+                        "after": after_cursor
+                    },
+                    "filter": {
+                        "userId": self.id,
+                        "direction": str_direction,
+                        "status": str_statuses
+                    },
+                    "showForbiddenImage": True
+                }),
+                "extensions": json.dumps({
+                    "persistedQuery": {
+                        "version": 1,
+                        "sha256Hash": PERSISTED_QUERIES.get("deals")
+                    }
+                })
+            }
+            r = self.request("get", f"{self.base_url}/graphql", headers, payload).json()
         return item_deal_list(r["data"]["deals"])
 
     def get_deal(

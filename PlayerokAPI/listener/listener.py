@@ -223,13 +223,17 @@ class EventListener:
         return [NewMessageEvent(message, chat)]
     
     def _send_connection_init(self):
-        self.ws.send(json.dumps({
-            "type": "connection_init", 
-            "payload": {
+        if getattr(self.account, "api_key", ""):
+            payload = {"Authorization": f"Bearer {self.account.api_key}"}
+        else:
+            payload = {
                 "x-gql-op": "ws-subscription",
                 "x-gql-path": "/chats/[id]",
                 "x-timezone-offset": -180
             }
+        self.ws.send(json.dumps({
+            "type": "connection_init",
+            "payload": payload
         }))
 
     def _subscribe_chat_updated(self):
@@ -348,6 +352,11 @@ class EventListener:
                 
                 for chat_ in self.chats:
                     self._subscribe_chat_message_created(chat_.id)
+            elif msg_data["type"] == "ping":
+                try:
+                    self.ws.send(json.dumps({**msg_data, "type": "pong"}))
+                except Exception:
+                    pass
             else:
                 payload_data = (msg_data.get("payload") or {}).get("data") or {}
                 
@@ -383,17 +392,25 @@ class EventListener:
             logger.debug(f"Ошибка обработки сообщения в WebSocket`е: {traceback.format_exc()}")
         
     def listen_new_messages(self):
-        headers = {
-            "accept-encoding": "gzip, deflate, br, zstd",
-            "accept-language": "ru,en;q=0.9",
-            "cache-control": "no-cache",
-            "connection": "Upgrade",
-            "origin": "https://playerok.com",
-            "pragma": "no-cache",
-            "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
-            "cookie": "; ".join([f"{k}={v}" for k, v in self.account.cookies.items()]),
-            "user-agent": self.account.user_agent
-        }
+        api_key = getattr(self.account, "api_key", "")
+        ws_url = "wss://public-api.playerok.com/v2/graphql" if api_key else "wss://ws.playerok.com/graphql"
+        if api_key:
+            headers = {
+                "authorization": f"Bearer {api_key}",
+                "user-agent": self.account.user_agent
+            }
+        else:
+            headers = {
+                "accept-encoding": "gzip, deflate, br, zstd",
+                "accept-language": "ru,en;q=0.9",
+                "cache-control": "no-cache",
+                "connection": "Upgrade",
+                "origin": "https://playerok.com",
+                "pragma": "no-cache",
+                "sec-websocket-extensions": "permessage-deflate; client_max_window_bits",
+                "cookie": "; ".join([f"{k}={v}" for k, v in self.account.cookies.items()]),
+                "user-agent": self.account.user_agent
+            }
 
         proxy_host, proxy_port, proxy_auth = None, None, None
         
@@ -429,7 +446,7 @@ class EventListener:
                     sslopt={"ca_certs": self.account._tmp_cert_path}
                 )
                 self.ws.connect(
-                    url="wss://ws.playerok.com/graphql",
+                    url=ws_url,
                     header=[f"{k}: {v}" for k, v in headers.items()],
                     subprotocols=["graphql-transport-ws"],
                     http_proxy_host=proxy_host,

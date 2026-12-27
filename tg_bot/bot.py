@@ -399,21 +399,33 @@ class TGBot:
 
     def change_cookie(self, m: Message):
         """
-        Меняет token аккаунта Playerok.
+        Меняет token или API-ключ аккаунта Playerok.
         """
         self.clear_state(m.chat.id, m.from_user.id, True)
-        token = m.text.strip()
-        if not token or len(token.split()) != 1:
+        from Utils.config_loader import parse_playerok_auth
+        auth_mode, auth_value = parse_playerok_auth(m.text)
+        if not auth_value or len(auth_value.split()) != 1 or len(auth_value) <= 10:
             self.bot.send_message(m.chat.id, _("token_incorrect_format"))
             return
         self.bot.delete_message(m.chat.id, m.id)
         acc = self.cardinal.account
-        new_cookies = dict(acc.cookies or {})
-        new_cookies["token"] = token
+        if auth_mode == "api_key":
+            new_cookies = {}
+            new_token = ""
+            new_api_key = auth_value
+            mode_label = "API-ключ (v2)"
+        else:
+            new_cookies = dict(acc.cookies or {})
+            new_cookies["token"] = auth_value
+            new_token = auth_value
+            new_api_key = ""
+            mode_label = "токен (Cookie)"
+
         new_account = Account(
-            token,
+            token=new_token or None,
+            api_key=new_api_key,
             ddg5=acc.ddg5,
-            cookies=new_cookies,
+            cookies=new_cookies or None,
             user_agent=acc.user_agent,
             proxy=self.cardinal.proxy
         )
@@ -428,8 +440,16 @@ class TGBot:
         one_acc = False
         if new_account.id == self.cardinal.account.id or self.cardinal.account.id is None:
             one_acc = True
-            self.cardinal.account.token = token
-            self.cardinal.account.cookies["token"] = token
+            self.cardinal.account.auth_mode = auth_mode
+            self.cardinal.account.api_key = new_api_key
+            self.cardinal.account.token = new_token or None
+            self.cardinal.account.base_url = (
+                "https://public-api.playerok.com/v2" if auth_mode == "api_key" else "https://playerok.com"
+            )
+            if auth_mode == "api_key":
+                self.cardinal.account.cookies = {}
+            else:
+                self.cardinal.account.cookies["token"] = new_token
             try:
                 self.cardinal.account._refresh_clients()
             except Exception:
@@ -442,15 +462,17 @@ class TGBot:
                 logger.debug("TRACEBACK", exc_info=True)
                 self.bot.send_message(m.chat.id, _("token_error"))
                 return
-            accs = f" (<a href='https://playerok.com/users/{new_account.id}/'>{new_account.username}</a>)"
+            accs = f" ({mode_label}, <a href='https://playerok.com/users/{new_account.id}/'>{new_account.username}</a>)"
         else:
-            accs = f" (<a href='https://playerok.com/users/{self.cardinal.account.id}/'>" \
+            accs = f" ({mode_label}, <a href='https://playerok.com/users/{self.cardinal.account.id}/'>" \
                    f"{self.cardinal.account.username}</a> ➔ <a href='https://playerok.com/users/{new_account.id}/'>" \
                    f"{new_account.username}</a>)"
 
         if "Playerok" not in self.cardinal.MAIN_CFG:
             self.cardinal.MAIN_CFG["Playerok"] = {}
-        self.cardinal.MAIN_CFG["Playerok"]["token"] = token
+        self.cardinal.MAIN_CFG["Playerok"]["auth_mode"] = auth_mode
+        self.cardinal.MAIN_CFG["Playerok"]["token"] = new_token
+        self.cardinal.MAIN_CFG["Playerok"]["api_key"] = new_api_key
         self.cardinal.save_config(self.cardinal.MAIN_CFG, "configs/_main.cfg")
         self.bot.send_message(m.chat.id, f'{_("token_changed", accs)}{_("token_changed2") if not one_acc else ""}',
                               disable_web_page_preview=True)

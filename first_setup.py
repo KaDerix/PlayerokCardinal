@@ -4,11 +4,13 @@ import time
 import telebot
 from colorama import Fore, Style
 from Utils.cardinal_tools import validate_proxy, validate_proxy_url, build_proxy, check_proxy, hash_password
-from Utils.config_loader import create_config_obj, load_main_config
+from Utils.config_loader import create_config_obj, load_main_config, parse_playerok_auth
 
 default_config = {
     "Playerok": {
         "token": "",
+        "api_key": "",
+        "auth_mode": "token",
         "ddg5": "",
         "cookies": "",
         "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
@@ -154,17 +156,29 @@ def first_setup():
     print(f"\n{Fore.CYAN}{Style.BRIGHT}Давай ка проведем первичную настройку! {Fore.RED}°++°{Style.RESET_ALL}")
     time.sleep(sleep_time)
 
+    auth_mode = "token"
     while True:
         print(f"\n{Fore.MAGENTA}{Style.BRIGHT}┌── {Fore.CYAN}"
-              f"Введи токен (token) твоего Playerok аккаунта (можно найти в Cookie) {Fore.RED}(._.){Style.RESET_ALL}")
-        token = input(f"{Fore.MAGENTA}{Style.BRIGHT}└───> {Style.RESET_ALL}").strip()
-        if len(token) > 10:
-            config.set("Playerok", "token", token)
+              f"Введи токен (из Cookie) ИЛИ API-ключ Playerok (начинается с plk_). {Fore.RED}(._.){Style.RESET_ALL}\n"
+              f"{Fore.MAGENTA}{Style.BRIGHT}│   {Fore.CYAN}"
+              f"API-ключ можно получить тут: {Fore.YELLOW}https://playerok.com/api-keys{Style.RESET_ALL}")
+        raw_auth = input(f"{Fore.MAGENTA}{Style.BRIGHT}└───> {Style.RESET_ALL}").strip()
+        auth_mode, auth_value = parse_playerok_auth(raw_auth)
+        if len(auth_value) > 10 and len(auth_value.split()) == 1:
+            config.set("Playerok", "auth_mode", auth_mode)
+            if auth_mode == "api_key":
+                config.set("Playerok", "api_key", auth_value)
+                config.set("Playerok", "token", "")
+                print(f"\n{Fore.GREEN}{Style.BRIGHT}Определён API-ключ (plk_...) — используем авторизацию v2!{Style.RESET_ALL}")
+            else:
+                config.set("Playerok", "token", auth_value)
+                config.set("Playerok", "api_key", "")
+                print(f"\n{Fore.GREEN}{Style.BRIGHT}Определён токен сессии (Cookie).{Style.RESET_ALL}")
             break
         else:
-            print(f"\n{Fore.CYAN}{Style.BRIGHT}Неверный формат токена. Попробуй еще раз! {Fore.RED}\\(!!˚0˚)/{Style.RESET_ALL}")
+            print(f"\n{Fore.CYAN}{Style.BRIGHT}Неверный формат токена или API-ключа. Попробуй еще раз! {Fore.RED}\\(!!˚0˚)/{Style.RESET_ALL}")
 
-    while True:
+    while auth_mode == "token":
         print(f"\n{Fore.MAGENTA}{Style.BRIGHT}┌── {Fore.CYAN}"
               f"Если хочешь, можешь указать свой User-agent (введи в Google \"my user agent\"). Или просто нажми Enter. "
               f"{Fore.RED}¯\\(°_o)/¯{Style.RESET_ALL}")

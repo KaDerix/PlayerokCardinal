@@ -12,6 +12,19 @@ logger = logging.getLogger("POC.config_loader")
 _CONFIG_LOCK = threading.RLock()
 
 
+def is_playerok_api_key(value: str | None) -> bool:
+    return bool(value) and str(value).strip().startswith("plk_")
+
+
+def parse_playerok_auth(value: str | None) -> tuple[str, str]:
+    raw = str(value or "").strip()
+    if raw.lower().startswith("bearer "):
+        raw = raw[7:].strip()
+    if is_playerok_api_key(raw):
+        return "api_key", raw
+    return "token", raw
+
+
 def atomic_write_config(config: ConfigParser, config_path: str) -> None:
     """Потокобезопасно и атомарно сохраняет ConfigParser в файл с .bak-копией."""
     buf = io.StringIO()
@@ -72,7 +85,9 @@ def _parse_main_config_file(config_path: str):
     config = create_config_obj(config_path)
     values = {
         "Playerok": {
-            "token": "any",
+            "token": "any+empty",
+            "api_key": "any+empty",
+            "auth_mode": ["token", "api_key"],
             "ddg5": "any+empty",
             "cookies": "any+empty",
             "user_agent": "any+empty",
@@ -140,8 +155,14 @@ def _parse_main_config_file(config_path: str):
             elif section_name == "Telegram" and key == "proxy" and key not in section:
                 config.set("Telegram", "proxy", "")
                 dirty = True
-            elif section_name == "Playerok" and key in ("ddg5", "cookies") and key not in section:
+            elif section_name == "Playerok" and key in ("ddg5", "cookies", "api_key") and key not in section:
                 config.set("Playerok", key, "")
+                dirty = True
+            elif section_name == "Playerok" and key == "auth_mode" and key not in section:
+                raw_token = section.get("token", "").strip()
+                raw_api_key = section.get("api_key", "").strip()
+                mode = "api_key" if (raw_api_key or is_playerok_api_key(raw_token)) else "token"
+                config.set("Playerok", "auth_mode", mode)
                 dirty = True
 
             try:
@@ -153,6 +174,18 @@ def _parse_main_config_file(config_path: str):
                     result[section_name][key] = check_param(key, section, valid_values)
             except (ParamNotFoundError, EmptyValueError, ValueNotValidError) as e:
                 raise ConfigParseError(config_path, section_name, e)
+
+    pk_res = result["Playerok"]
+    if not pk_res.get("token") and not pk_res.get("api_key"):
+        raise ConfigParseError(config_path, "Playerok", EmptyValueError("token / api_key"))
+    if is_playerok_api_key(pk_res.get("token")) and not pk_res.get("api_key"):
+        pk_res["api_key"] = pk_res["token"]
+        pk_res["token"] = ""
+        pk_res["auth_mode"] = "api_key"
+        config.set("Playerok", "api_key", pk_res["api_key"])
+        config.set("Playerok", "token", "")
+        config.set("Playerok", "auth_mode", "api_key")
+        dirty = True
 
     if dirty:
         atomic_write_config(config, config_path)
